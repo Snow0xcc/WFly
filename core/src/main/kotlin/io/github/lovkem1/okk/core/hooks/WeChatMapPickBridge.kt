@@ -118,8 +118,12 @@ object WeChatMapPickBridge {
             if (VirtualLocationConfig.hasPendingMapPick()) VirtualLocationConfig.clearMapPickRequest()
             return
         }
+        if (activity.isFinishing) return
         if (!VirtualLocationConfig.hasPendingMapPick()) return
         if (!picking.compareAndSet(false, true)) return
+        // 关键：拉起前就删掉请求文件。即使微信后续因版本差异当场闪退，
+        // 重启后也不会再次自动拉起 RedirectUI 造成「崩溃→安全模式」死循环。
+        VirtualLocationConfig.clearMapPickRequest()
 
         mainHandler.post {
             runCatching {
@@ -132,10 +136,7 @@ object WeChatMapPickBridge {
                 @Suppress("DEPRECATION")
                 activity.startActivityForResult(
                     Intent(activity, clazz).apply {
-                        putExtra(EXTRA_MAP_VIEW_TYPE, VirtualLocationConfig.mapViewType())
-                        // 传入初始中心点，避免地图依赖 GPS 定位失败导致“无法定位当前位置”
-                        putExtra("kwebmap_slat", centerLat)
-                        putExtra("kwebmap_lng", centerLon)
+                        VirtualLocationConfig.putPickerExtras(this, cl, centerLat, centerLon)
                     },
                     REQUEST_CODE
                 )

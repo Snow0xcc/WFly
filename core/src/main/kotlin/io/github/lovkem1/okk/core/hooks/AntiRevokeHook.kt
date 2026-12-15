@@ -54,6 +54,57 @@ object AntiRevokeHook {
 
     var isEnabled = true
 
+    @Volatile private var selfRevokeActionAt = 0L
+    @Volatile private var wcdbGuardInstalled = false
+
+    /** 用户点击长按菜单的「撤回」时调用：随后几秒内拦掉微信本地把自己的消息删/改成撤回提示的写库动作。 */
+    fun onRevokeActionClicked(msgId: Long = 0L) {
+        selfRevokeActionAt = System.currentTimeMillis()
+        xlog("revoke menu clicked msgId=$msgId guard=armed")
+    }
+
+    private fun selfRevokeGuardActive(): Boolean =
+        System.currentTimeMillis() - selfRevokeActionAt in 0..8000L
+
+    /** 开启「保留自己撤回」时，长按菜单的「撤回」点击需要在分发前直接吞掉。 */
+    fun shouldSwallowSelfRevokeClick(): Boolean {
+        val options = AppFeatureConfig.load()
+        return options.antiRevoke && options.keepSelfRevoke
+    }
+
+    /**
+     * 微信 8.0.79 自己撤回会先在内存里把原消息改写成「你撤回了一条消息」并刷新 UI，
+     * 之后才写库/发网络撤回指令。源头拦截（l41.t.c）与 WCDB 写库守卫都发生在改写之后，
+     * 拦不住本地展示。这里从系统菜单分发的根节点吞掉「撤回」点击，消息即可原样保留。
+     * 独立于转发增强安装，保证 forward_enhance 关闭时也生效。
+     */
+    private val revokeClickHookInstalled = AtomicBoolean(false)
+
+    private fun hookRevokeMenuItemClick(classLoader: ClassLoader) {
+        if (!revokeClickHookInstalled.compareAndSet(false, true)) return
+        runCatching {
+            val impl = XposedHelpers.findClass(
+                "com.android.internal.view.menu.MenuItemImpl", classLoader
+            )
+            val invoke = impl.declaredMethods.firstOrNull {
+                it.name == "invoke" && it.parameterTypes.isEmpty()
+            } ?: return@runCatching
+            invoke.isAccessible = true
+            XposedBridge.hookMethod(invoke, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    runCatching {
+                        val item = param.thisObject as? android.view.MenuItem ?: return
+                        val title = runCatching { item.title?.toString() }.getOrNull().orEmpty()
+                        if (title != "撤回" || !shouldSwallowSelfRevokeClick()) return
+                        xlog("SWALLOWED self revoke menu click (system invoke)")
+                        param.setResult(true)
+                    }
+                }
+            })
+            xlog("hooked self revoke menu click (system invoke)")
+        }.onFailure { xlog("hook self revoke menu click fail: ${it.message}") }
+    }
+
     fun install(context: Context, classLoader: ClassLoader, modulePath: String? = null) {
         if (!isEnabled) return
         xlog("install requested from ${context.javaClass.name}")
@@ -65,6 +116,10 @@ object AntiRevokeHook {
 
         installDatabaseHooks(classLoader)
         scanAndHookStorageClasses(classLoader)
+        hookStorageMutatorDiagnostics(classLoader)
+        hookMessageMutationDiagnostics(classLoader)
+        hookWcdbSelfRevokeGuard(classLoader)
+        hookRevokeMenuItemClick(classLoader)
         // install 自检：撤回源头方法未命中则防撤回不可能生效，标 PARTIAL
         val sourceOk = sourceHookInstalled.get()
         io.github.lovkem1.okk.core.startup.FeatureHookRegistry.reportEffective(
@@ -79,6 +134,10 @@ object AntiRevokeHook {
         hookKnownCurrentDoRevoke(classLoader)
         installDatabaseHooks(classLoader)
         scanAndHookStorageClasses(classLoader)
+        hookStorageMutatorDiagnostics(classLoader)
+        hookMessageMutationDiagnostics(classLoader)
+        hookWcdbSelfRevokeGuard(classLoader)
+        hookRevokeMenuItemClick(classLoader)
     }
 
     private fun installDexKitHooks(context: Context, classLoader: ClassLoader, modulePath: String?) {
@@ -170,6 +229,10 @@ object AntiRevokeHook {
                     SelfRevokeMessageRegistry.mark(serverId)
                     xlog("MARKED self revoke source serverId=$serverId (unconditional)")
                 }
+                if (self) {
+                    val st = Thread.currentThread().stackTrace
+                    xlog("source revoke stack: " + st.take(8).joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}" })
+                }
                 val options = AppFeatureConfig.load()
                 if (!options.antiRevoke) return
                 // doRevokeMsg: talker=会话内部号(wxid/群id), serverId=msgSvrId/newmsgid
@@ -222,6 +285,13 @@ object AntiRevokeHook {
                 val msgInfo = param.args.firstOrNull() ?: return
                 msgInfoStorage = param.thisObject
                 cacheMessageObject(msgInfo)
+                val t = intField(msgInfo, "field_type")
+                val id = longField(msgInfo, "field_msgId") ?: 0L
+                if (t != null && (t == RECALL_TYPE || t == 34 || t == 1 || t == 49)) {
+                    if (shouldLogMsg("nb:$id:$t")) {
+                        xlog("cached msg id=$id type=$t contentLen=${stringField(msgInfo, "field_content")?.length}")
+                    }
+                }
             }
         })
         xlog("hooked send-tip cache method: $descriptor")
@@ -589,6 +659,191 @@ object AntiRevokeHook {
             xlog("inserted source revoke notice serverId=$serverId notice=${notice.take(48)}")
         }.onFailure {
             xlog("source revoke notice failed serverId=$serverId: ${it.message}")
+        }
+    }
+
+    private val msgLogSigs = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun shouldLogMsg(sig: String): Boolean {
+        if (msgLogSigs.contains(sig)) return false
+        if (msgLogSigs.size > 200) return false
+        return msgLogSigs.add(sig)
+    }
+
+    /**
+     * 诊断/拦截：微信 8.0.79 的消息更新走 storage.f9 的 ORM 方法（f9.ud 调 Log5/k0.p），
+     * 不经过 SQLiteDatabase.update，所以数据库 Hook 抓不到自己撤回的本地更新。
+     * 这里直接跟踪 f9 的更新/插入入口，定位本地撤回到底走了哪条路。
+     */
+    private fun hookStorageMutatorDiagnostics(classLoader: ClassLoader) {
+        val f9 = runCatching { XposedHelpers.findClass("com.tencent.mm.storage.f9", classLoader) }.getOrNull()
+            ?: return
+        val mutators = listOf(
+            Triple("ud", longArrayOf(0), Int::class.javaPrimitiveType),
+            Triple("td", longArrayOf(0), Int::class.javaPrimitiveType),
+            Triple("wd", longArrayOf(0), Int::class.javaPrimitiveType),
+            Triple("Ad", longArrayOf(0), Void.TYPE),
+            Triple("Hc", longArrayOf(), Void.TYPE),
+            Triple("Q1", longArrayOf(), Void.TYPE),
+            Triple("Nb", longArrayOf(), Long::class.javaPrimitiveType)
+        )
+        for ((name, _, _ret) in mutators) {
+            f9.declaredMethods.filter { it.name == name }.forEach { m ->
+                if (!m.parameterTypes.any { it.name == "com.tencent.mm.storage.e9" }) return@forEach
+                runCatching {
+                    m.isAccessible = true
+                    XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            val msg = param.args.firstOrNull { it != null && it.javaClass.name == "com.tencent.mm.storage.e9" } ?: return
+                            val t = intField(msg, "field_type") ?: return
+                            val content = stringField(msg, "field_content").orEmpty()
+                            val looksRecalled = t == RECALL_TYPE ||
+                                content.contains("撤回") || content.contains("revoke", true) || content.contains("recall", true)
+                            if (!looksRecalled) return
+                            val ids = param.args.filterIsInstance<Number>().joinToString(",")
+                            val top = Thread.currentThread().stackTrace.drop(2).take(10)
+                                .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+                            xlog("MUT before f9.$name ids=[$ids] type=$t content=${content.take(100)} stack=$top")
+                        }
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            val msg = param.args.firstOrNull { it != null && it.javaClass.name == "com.tencent.mm.storage.e9" } ?: return
+                            val t = intField(msg, "field_type") ?: return
+                            if (t == RECALL_TYPE) {
+                                xlog("MUT after f9.$name result=${param.result} type=$t content=${stringField(msg, "field_content").orEmpty().take(80)}")
+                            }
+                        }
+                    })
+                    xlog("hooked f9 mutator $name")
+                }
+            }
+        }
+    }
+
+    /** 诊断自己撤回本地改写的真正入口：消息基类 setter 与 WCDB ContentValues.update */
+    private fun hookMessageMutationDiagnostics(classLoader: ClassLoader) {
+        runCatching {
+            val msgBase = XposedHelpers.findClass("im.c8", classLoader)
+            runCatching {
+                XposedHelpers.findAndHookMethod(
+                    msgBase,
+                    "setType",
+                    Int::class.javaPrimitiveType,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            val t = param.args.getOrNull(0) as? Int ?: return
+                            if (t == RECALL_TYPE) {
+                                val top = Thread.currentThread().stackTrace.drop(2).take(10)
+                                    .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+                                val self = param.thisObject
+                                xlog("MUT setType 10000 msgId=${longField(self, "field_msgId")} stack=$top")
+                            }
+                        }
+                    }
+                )
+                xlog("hooked im.c8.setType diag")
+            }
+            runCatching {
+                XposedHelpers.findAndHookMethod(
+                    msgBase,
+                    "Z0",
+                    String::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            val c = param.args.getOrNull(0) as? String ?: return
+                            if (c.contains("撤回") || c.contains("revoke", true) || c.contains("recall", true)) {
+                                val top = Thread.currentThread().stackTrace.drop(2).take(10)
+                                    .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+                                xlog("MUT setContent len=${c.length} text=${c.take(80)} stack=$top")
+                            }
+                        }
+                    }
+                )
+                xlog("hooked im.c8.Z0 diag")
+            }
+        }.onFailure { xlog("hook message mutation diag fail: ${it.message}") }
+
+        runCatching {
+            val impl = XposedHelpers.findClass("b93.l", classLoader)
+            val m = impl.declaredMethods.firstOrNull {
+                it.name == "p" && it.parameterTypes.size == 4 &&
+                    it.parameterTypes[0] == String::class.java &&
+                    it.parameterTypes[1] == ContentValues::class.java
+            } ?: return@runCatching
+            m.isAccessible = true
+            XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val table = param.args.getOrNull(0) as? String ?: return
+                    if (table != MESSAGE_TABLE) return
+                    val cv = param.args.getOrNull(1) as? ContentValues ?: return
+                    val type = cv.getAsInteger("type")
+                    val content = cv.getAsString("content").orEmpty()
+                    if (type == RECALL_TYPE || content.contains("撤回") || content.contains("revoke", true)) {
+                        val where = param.args.getOrNull(2) as? String
+                        val top = Thread.currentThread().stackTrace.drop(2).take(12)
+                            .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+                        xlog("MUT wcdb.p message type=$type content=${content.take(100)} where=$where stack=$top")
+                    }
+                }
+            })
+            xlog("hooked b93.l.p diag")
+        }.onFailure { xlog("hook wcdb.p diag fail: ${it.message}") }
+    }
+
+    /**
+     * 微信 8.0.79 自己撤回会先在本地把原消息删掉并插入「你撤回了一条消息」系统消息，
+     * 之后才走 l41.t.c 同步逻辑；只拦 t.c 已经太晚。这里在用户点「撤回」后的 8 秒窗口内，
+     * 当 keepSelfRevoke 开启时拦截 WCDB 对 message 表的删除/撤回提示插入。
+     */
+    private fun hookWcdbSelfRevokeGuard(classLoader: ClassLoader) {
+        if (!wcdbGuardInstalled) {
+            wcdbGuardInstalled = true
+            runCatching {
+                val impl = XposedHelpers.findClass("b93.l", classLoader)
+                impl.declaredMethods.forEach { m ->
+                    val p = m.parameterTypes
+                    val hasCv = p.any { it == ContentValues::class.java }
+                    val isDelete = m.name == "delete" && p.size == 3 && p[0] == String::class.java
+                    if (!isDelete && !(hasCv && m.name in setOf("l", "m", "v", "p"))) return@forEach
+                    runCatching {
+                        m.isAccessible = true
+                        XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!selfRevokeGuardActive()) return
+                                val options = AppFeatureConfig.load()
+                                if (!options.antiRevoke || !options.keepSelfRevoke) return
+                                if (isDelete) {
+                                    val table = param.args.getOrNull(0) as? String
+                                    if (table == MESSAGE_TABLE) {
+                                        xlog("BLOCKED local self-revoke delete where=${param.args.getOrNull(1)} arg=${param.args.getOrNull(2)?.toString()?.take(60)}")
+                                        param.setResult(0)
+                                    }
+                                    return
+                                }
+                                val table = p.indexOf(String::class.java).let { idx ->
+                                    if (idx >= 0) param.args.getOrNull(idx) as? String else null
+                                }
+                                val cv = param.args.firstOrNull { it is ContentValues } as? ContentValues ?: return
+                                val type = cv.getAsInteger("type")
+                                val content = cv.getAsString("content").orEmpty()
+                                val isRecall = type == RECALL_TYPE || content.contains("你撤回") ||
+                                    content.contains("撤回了一条消息") || content.contains("revoke", true)
+                                if (table == MESSAGE_TABLE || isRecall) {
+                                    xlog("LOCAL write ${m.name} table=$table type=$type msgId=${cv.getAsLong("msgId")} content=${content.take(80)}")
+                                }
+                                if (isRecall) {
+                                    xlog("BLOCKED local self-revoke write ${m.name} table=$table")
+                                    when (m.returnType) {
+                                        java.lang.Long.TYPE, java.lang.Long::class.java -> param.setResult(-1L)
+                                        java.lang.Integer.TYPE, java.lang.Integer::class.java -> param.setResult(0)
+                                        else -> param.setResult(null)
+                                    }
+                                }
+                            }
+                        })
+                        xlog("hooked wcdb guard ${m.name}(${p.joinToString { it.simpleName }})")
+                    }
+                }
+            }.onFailure { xlog("hook wcdb guard fail: ${it.message}") }
         }
     }
 

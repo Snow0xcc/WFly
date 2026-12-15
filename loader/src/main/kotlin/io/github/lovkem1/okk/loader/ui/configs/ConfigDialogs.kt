@@ -878,7 +878,7 @@ fun LocationConfigDialog(onDismiss: () -> Unit) {
                 .padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            (1..8).forEach { m ->
+            listOf(1, 2, 7).forEach { m ->
                 val selected = pickMode == m
                 Box(
                     modifier = Modifier
@@ -935,20 +935,20 @@ fun LocationConfigDialog(onDismiss: () -> Unit) {
                         act.classLoader
                     )
                     val pickIntent = android.content.Intent(act, clazz).apply {
-                        putExtra("map_view_type", VirtualLocationConfig.mapViewType())
-                        // 传入初始中心点，避免地图依赖 GPS 定位失败导致“无法定位当前位置”
-                        putExtra("kwebmap_slat", centerLat)
-                        putExtra("kwebmap_lng", centerLon)
+                        VirtualLocationConfig.putPickerExtras(this, act.classLoader, centerLat, centerLon)
                     }
                     act.startActivityForResult(pickIntent, 0xAC07)
                     true
                 }.getOrDefault(false)
             } ?: false
             if (ok) {
+                // 已经由当前进程直接拉起，清掉请求，避免微信 onResume 再拉起一次
+                VirtualLocationConfig.clearMapPickRequest()
                 mapPickToken++
                 Toast.makeText(context, "已打开微信地图，请选择位置", Toast.LENGTH_SHORT).show()
             } else {
-                Toast.makeText(context, "打开微信地图失败，请重试", Toast.LENGTH_SHORT).show()
+                // 模块界面不在微信进程内时由微信桥接负责拉起
+                Toast.makeText(context, "请切换到微信，地图将自动打开", Toast.LENGTH_SHORT).show()
             }
         }
 

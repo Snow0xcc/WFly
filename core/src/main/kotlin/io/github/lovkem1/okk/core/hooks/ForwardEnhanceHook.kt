@@ -46,6 +46,16 @@ object ForwardEnhanceHook {
     @Volatile private var activeView: WeakReference<View>? = null
     @Volatile private var activeAt = 0L
     @Volatile private var addingMenu = false
+    @Volatile private var pendingVoice: PendingVoice? = null
+    /** 语音转发已由自定义任务接手：短时间内压制 MsgRetransmitUI.y7 的原生补发。 */
+    @Volatile private var voiceForwardHandledAt = 0L
+
+    private data class PendingVoice(
+        val msgId: Long,
+        val fileName: String,
+        val durationSec: Int,
+        val ts: Long
+    )
 
     fun install(context: Context, classLoader: ClassLoader, modulePath: String?) {
         if (!installed.compareAndSet(false, true)) return
@@ -75,11 +85,56 @@ object ForwardEnhanceHook {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (!isEnabled()) return
                         xlog("MRU> ${m.name}(${param.args?.joinToString { it?.javaClass?.simpleName ?: "null" }?.take(80)})")
+                        if (m.name == "onCreate") {
+                            runCatching {
+                                val intent = XposedHelpers.callMethod(param.thisObject, "getIntent") as? Intent
+                                if (intent != null) {
+                                    val user = intent.getStringExtra("Retr_MsgTalker")
+                                    val keys = intent.extras?.keySet()?.joinToString(",") ?: ""
+                                    xlog(
+                                        "MRU extras type=${intent.getIntExtra("Retr_Msg_Type", -1)} " +
+                                            "id=${intent.getLongExtra("Retr_Msg_Id", -1)} talkerLen=${user?.length ?: -1} " +
+                                            "file=${intent.getStringExtra("Retr_File_Name")?.takeLast(40)} " +
+                                            "contentLen=${intent.getStringExtra("Retr_Msg_content")?.length ?: -1} " +
+                                            "len=${intent.getIntExtra("Retr_length", -1)} scene=${intent.getIntExtra("Retr_Scene", -1)} " +
+                                            "forwardScene=${intent.getIntExtra("Retr_From_Chatting_Forward_Scene", -1)} keys=$keys"
+                                    )
+                                }
+                            }.onFailure { xlog("MRU extras dump fail: ${it.message}") }
+                        }
+                        if (m.name == "o7" || m.name == "onActivityResult") {
+                            runCatching {
+                                val obj = param.thisObject
+                                fun fi(n: String) = runCatching { XposedHelpers.getObjectField(obj, n) }.getOrNull()
+                                xlog(
+                                    "MRU state e=${fi("e")} f=${fi("f")} g=${fi("g")?.toString()?.takeLast(40)} " +
+                                        "i=${fi("i")?.toString()?.length} h=${fi("h")} v=${fi("v")} o=${fi("o")} " +
+                                        "n=${fi("n")} args=${param.args?.joinToString { it?.toString()?.take(30) ?: "null" }}"
+                                )
+                            }.onFailure { xlog("MRU state dump fail: ${it.message}") }
+                        }
+                        // 语音由自定义发送任务接手后，y7 的原生转发会按错误的 appmsg 类型
+                        // 把语音补发到当前（源）会话，必须一并压制。
+                        if (m.name == "y7" && System.currentTimeMillis() - voiceForwardHandledAt in 0..10_000L) {
+                            xlog("voice forward: suppressed native y7 retransmit")
+                            param.setResult(null)
+                            return
+                        }
+                        if (m.name == "o7") {
+                            runCatching { interceptVoiceSend(param) }.onFailure { xlog("voice intercept fail: ${it.message}") }
+                        }
                     }
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (!isEnabled()) return
                         if (m.name == "onCreate" || m.name == "o7" || m.name == "y7" || m.name == "onActivityResult") {
                             xlog("MRU< ${m.name} result=${param.result}")
+                            if (m.name == "o7" || m.name == "onActivityResult") {
+                                runCatching {
+                                    val obj = param.thisObject
+                                    fun fi(n: String) = runCatching { XposedHelpers.getObjectField(obj, n) }.getOrNull()
+                                    xlog("MRU state-after e=${fi("e")} f=${fi("f")} g=${fi("g")?.toString()?.takeLast(40)} h=${fi("h")}")
+                                }
+                            }
                         }
                     }
                 })
@@ -199,6 +254,107 @@ object ForwardEnhanceHook {
             }
         }
         return null
+    }
+
+    /**
+     * 语音消息微信原生不支持转发：x3.b 会把它当未知类型（Retr_Msg_Type=12 走 appmsg 解析），
+     * 确认后静默失败。这里复用原生会话选择器，用户点「发送」进入 MsgRetransmitUI.o7 时，
+     * 直接用微信自己的语音发送任务（fj0.d -> nj0.x -> gj0.f.Mj）把原语音文件发给目标会话。
+     */
+    private fun interceptVoiceSend(param: XC_MethodHook.MethodHookParam) {
+        val pv = pendingVoice ?: return
+        if (System.currentTimeMillis() - pv.ts > 180_000L) {
+            pendingVoice = null
+            return
+        }
+        val obj = param.thisObject
+        val users = runCatching { XposedHelpers.getObjectField(obj, "h") as? List<*> }.getOrNull() ?: return
+        val names = users.mapNotNull { it as? String }.filter { it.isNotBlank() }
+        if (names.isEmpty()) return
+        val msgId = runCatching {
+            XposedHelpers.findField(obj.javaClass, "f").getLong(obj)
+        }.getOrDefault(-1L)
+        if (msgId > 0L && msgId != pv.msgId) return
+        val ctx = obj as? Context ?: return
+        var okCount = 0
+        for (u in names) {
+            val ok = runCatching { sendVoiceToUser(ctx, u, pv.fileName, pv.durationSec) }
+                .onFailure { xlog("sendVoiceToUser fail talkerLen=${u.length}: ${it.message}") }
+                .getOrDefault(false)
+            if (ok) okCount++
+        }
+        pendingVoice = null
+        voiceForwardHandledAt = System.currentTimeMillis()
+        xlog("voice forward sent ok=$okCount/${names.size} talkers=$names file=${pv.fileName.takeLast(48)} dur=${pv.durationSec}")
+        // Mj(sendSync) 在 LifecycleScope 上启动发送协程，立即 finish 会取消任务，
+        // 使消息永远停在「正在发送中」。延迟关闭 Activity，给发送任务启动/落库留出时间。
+        runCatching {
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { XposedHelpers.callMethod(obj, "finish") }
+            }, 1500L)
+        }.onFailure { runCatching { XposedHelpers.callMethod(obj, "finish") } }
+        param.setResult(null)
+    }
+
+    private fun sendVoiceToUser(context: Context, talker: String, fileName: String, durationSec: Int): Boolean {
+        if (fileName.isBlank()) return false
+        val cl = context.classLoader
+        val taskCls = XposedHelpers.findClass("fj0.d", cl)
+        val task = newInstance(taskCls, talker, fileName)
+        XposedHelpers.findField(taskCls, "h").setInt(task, durationSec)
+        XposedHelpers.findField(taskCls, "i").setInt(task, 0)
+        val coroutineCls = XposedHelpers.findClass("nj0.x", cl)
+        val coroutine = newInstance(coroutineCls, task)
+        val svcCls = XposedHelpers.findClass("gj0.f", cl)
+        val n0 = XposedHelpers.findClass("ni5.n0", cl)
+        val svcMethod = n0.declaredMethods.firstOrNull {
+            it.name == "c" && it.parameterCount == 1 && it.parameterTypes[0] == Class::class.java
+        } ?: error("ni5.n0.c(Class) not found")
+        svcMethod.isAccessible = true
+        val svc = svcMethod.invoke(null, svcCls)
+            ?: error("service gj0.f is null")
+        val oCls = XposedHelpers.findClass("mj0.o", cl)
+        val c0Cls = XposedHelpers.findClass("qq3.c0", cl)
+        val m = oCls.methods.firstOrNull { it.name == "Mj" && it.parameterTypes.size == 1 && it.parameterTypes[0].isAssignableFrom(c0Cls) }
+            ?: oCls.declaredMethods.firstOrNull { it.name == "Mj" && it.parameterCount == 1 }
+            ?: error("mj0.o.Mj not found")
+        m.isAccessible = true
+        xlog("voice task talker=$talker file=$fileName dur=$durationSec svc=${svc.javaClass.name} send=${m.declaringClass.name}.${m.name}")
+        m.invoke(svc, coroutine)
+        return true
+    }
+
+    private fun newInstance(clazz: Class<*>, vararg args: Any?): Any {
+        val ctor = clazz.declaredConstructors.firstOrNull { it.parameterCount == args.size }
+            ?: clazz.declaredConstructors.firstOrNull()
+            ?: error("no constructor for ${clazz.name}")
+        ctor.isAccessible = true
+        return ctor.newInstance(*args)
+    }
+
+    private fun parseVoiceDuration(content: String): Int {
+        // 自己发送的语音 content 形如 "wxid_xxx:1684:0"，中间是以毫秒计的语音长度；
+        // 之前只解析收藏/接收语音的 XML，导致转发后时长错误显示为 1 秒。
+        Regex("""^[^:]+:(\d+):\d+$""").find(content)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { raw ->
+            return if (raw > 120L) Math.round(raw / 1000.0).toInt().coerceIn(1, 60) else raw.toInt().coerceIn(1, 60)
+        }
+        Regex("""voicelength\s*=\s*"(\d+)"""").find(content)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { raw ->
+            return if (raw > 120L) Math.round(raw / 1000.0).toInt().coerceAtLeast(1) else raw.toInt().coerceAtLeast(1)
+        }
+        Regex("""voicelength\s*=\s*'(\d+)'""").find(content)?.groupValues?.getOrNull(1)?.toLongOrNull()?.let { raw ->
+            return if (raw > 120L) Math.round(raw / 1000.0).toInt().coerceAtLeast(1) else raw.toInt().coerceAtLeast(1)
+        }
+        return 1
+    }
+
+    private fun strGetter(msg: Any?, name: String): String {
+        if (msg == null) return ""
+        return runCatching {
+            val m = msg.javaClass.methods.firstOrNull { it.name == name && it.parameterTypes.isEmpty() && it.returnType == String::class.java }
+                ?: return@runCatching ""
+            m.isAccessible = true
+            (m.invoke(msg) as? String).orEmpty()
+        }.getOrDefault("")
     }
 
     // ── 2. 菜单注入：先走写死候选/系统 MenuBuilder 的轻量路径 ────────────────────
@@ -363,7 +519,21 @@ object ForwardEnhanceHook {
                     runCatching {
                         if (!isEnabled()) return
                         val item = param.args.firstOrNull { it is MenuItem } as? MenuItem ?: return
-                        if (item.itemId != MENU_ID) return
+                        if (item.itemId != MENU_ID) {
+                            val title = runCatching { item.title?.toString() }.getOrNull().orEmpty()
+                            if (title == "撤回" || title == "删除") {
+                                xlog("menu item clicked title=$title activeMsg=${activeRef?.msgId}")
+                                if (title == "撤回") {
+                                    AntiRevokeHook.onRevokeActionClicked(activeRef?.msgId ?: 0L)
+                                    // 保留自己撤回：本地内存改写发生在写库/网络请求之前，只能从点击入口吞掉
+                                    if (AntiRevokeHook.shouldSwallowSelfRevokeClick()) {
+                                        xlog("SWALLOWED self revoke menu click (chat select)")
+                                        param.setResult(null)
+                                    }
+                                }
+                            }
+                            return
+                        }
                         dispatchForward()
                         param.setResult(null)
                     }
@@ -409,6 +579,19 @@ object ForwardEnhanceHook {
         if (ctx == null) {
             toast("无法获取会话环境")
             return
+        }
+        if ((ref.msgType and 0xFFFF) == 34) {
+            val msg = activeMsg
+            val fileName = strGetter(msg, "u0")
+            val content = strGetter(msg, "j")
+            val duration = parseVoiceDuration(content)
+            pendingVoice = PendingVoice(ref.msgId, fileName, duration, System.currentTimeMillis())
+            xlog(
+                "voice prepared msgId=${ref.msgId} file=$fileName dur=$duration " +
+                    "contentLen=${content.length} content=${content.take(120)}"
+            )
+        } else {
+            pendingVoice = null
         }
         val started = launchRetransmit(ctx, ref, activeMsg)
         toast(if (started) "已打开转发" else "转发失败，请重试")

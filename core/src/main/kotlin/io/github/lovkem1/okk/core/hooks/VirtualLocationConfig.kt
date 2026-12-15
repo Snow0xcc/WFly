@@ -2,6 +2,7 @@ package io.github.lovkem1.okk.core.hooks
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.location.Location
 import android.location.LocationManager
 import java.io.File
@@ -100,14 +101,53 @@ object VirtualLocationConfig {
     fun latitude(): Double = load().second
     fun longitude(): Double = load().third
 
-    /** 地图选点使用的 `map_view_type`（1..8）。微信各版本语义不同，允许用户实测切换。 */
+    /**
+     * 地图选点使用的 `map_view_type`。
+     * 只有 1/2/7/9 是「普通地图选点」分支（RedirectUI 会走 kwebmap_slat/lng 并拉起 SoSoProxyUI）。
+     * 6 是实时位置共享（track room）分支，3 是位置详情分享分支，直接拿来当选点入口会因缺少
+     * map_talker_name 等参数在 SoSoProxyUI.onCreate 空指针闪退（并触发微信安全模式）。
+     */
     fun mapViewType(): Int {
         val v = PublicConfigStore.getInt(KEY_MAP_VIEW_TYPE, DEFAULT_MAP_VIEW_TYPE)
-        return v.coerceIn(1, 8)
+        return if (v in SAFE_PICK_MODES) v else 1
     }
 
+    private val SAFE_PICK_MODES = setOf(1, 2, 7)
+
     fun setMapViewType(value: Int) {
-        PublicConfigStore.put(KEY_MAP_VIEW_TYPE, value.coerceIn(1, 8).toString(), async = false)
+        val safe = if (value in SAFE_PICK_MODES) value else 1
+        PublicConfigStore.put(KEY_MAP_VIEW_TYPE, safe.toString(), async = false)
+    }
+
+    /** 取当前登录微信号；拿不到时返回空串，至少不会触发 map_talker_name 空指针。 */
+    fun selfWxId(cl: ClassLoader?): String {
+        if (cl == null) return ""
+        return runCatching {
+            val clazz = cl.loadClass("l41.y1")
+            val m = clazz.declaredMethods.firstOrNull {
+                it.name == "u" && it.parameterTypes.isEmpty() && it.returnType == String::class.java
+            } ?: return@runCatching ""
+            m.isAccessible = true
+            (m.invoke(null) as? String).orEmpty()
+        }.getOrDefault("")
+    }
+
+    /**
+     * 给 RedirectUI 补齐必备 extra。
+     * - map_talker_name：SoSoProxyUI 初始化时 di3.w0.e 会直接对它调用 contains("@chatroom")，
+     *   缺失就是 NPE（微信 8.0.79 实测）。
+     * - kwebmap_slat/lng：初始中心点，避免依赖 GPS 定位失败。
+     */
+    fun putPickerExtras(intent: Intent, cl: ClassLoader?, lat: Double, lon: Double) {
+        val self = selfWxId(cl)
+        intent.putExtra("map_view_type", mapViewType())
+        intent.putExtra("map_talker_name", self)
+        intent.putExtra("map_sender_name", self)
+        intent.putExtra("fromWhereShare", "chatting")
+        intent.putExtra("kwebmap_slat", lat)
+        intent.putExtra("kwebmap_lng", lon)
+        intent.putExtra("kwebmap_scale", 0)
+        intent.putExtra("Kwebmap_locaion", "")
     }
 
     fun invalidate() {
