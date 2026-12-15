@@ -25,6 +25,9 @@ object SelfRevokeRestore {
     private const val MAX_SNAPSHOTS = 600
 
     private val installed = AtomicBoolean(false)
+    /** 恢复过程中的重入闸门：恢复插入会再次命中已 Hook 的 DB/ORM 方法，必须屏蔽递归。 */
+    private val restoring = AtomicBoolean(false)
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** 原消息完整快照（含 ContentValues 全量键值，保证恢复数据完整） */
     data class Snapshot(
@@ -122,9 +125,13 @@ object SelfRevokeRestore {
                 m.isAccessible = true
                 XposedBridge.hookMethod(m, object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
+                        // 任意消息 ORM 调用都登记 f9 实例与 e9 类，供语音转发/撤后恢复共享
+                        MessageStorageBridge.registerStorage(param.thisObject)
+                        if (m.name == "Nb") MessageStorageBridge.registerInsert(m)
                         val msg = param.args.firstOrNull {
                             it != null && it.javaClass.name == "com.tencent.mm.storage.e9"
                         } ?: return
+                        MessageStorageBridge.registerMessageClass(msg.javaClass)
                         onBeforeMessageMutation("f9.${m.name}", msg)
                     }
                     override fun afterHookedMethod(param: MethodHookParam) {
@@ -171,6 +178,7 @@ object SelfRevokeRestore {
 
     /** @return true 表示本次写是撤回（允许微信继续写） */
     fun onBeforeWrite(method: String, table: String?, values: ContentValues?, where: String?): Boolean {
+        if (restoring.get()) return false
         if (!enabled()) return false
         if (table != null && table != MESSAGE_TABLE) return false
         if (values == null) {
@@ -207,6 +215,7 @@ object SelfRevokeRestore {
     }
 
     fun onBeforeMessageMutation(method: String, msgInfo: Any) {
+        if (restoring.get()) return
         if (!enabled()) return
         val snap = captureObject(msgInfo) ?: return
         val type = (MessageStorageBridge.getField(msgInfo, "field_type") as? Number)?.toInt()
@@ -225,16 +234,17 @@ object SelfRevokeRestore {
 
     /** 数据库更新完成 / 内存改写完成后的唯一恢复时机。 */
     fun onAfterWrite(method: String) {
+        if (restoring.get()) return
+        val now = System.currentTimeMillis()
         val p: Pending = pending
             ?: if (menuArmed() && menuMsgId > 0L) {
                 // 本地主动撤回可能只改内存：菜单上下文补一个兜底恢复点
                 Pending(setOf(menuMsgId), sourceTalker, false, "$method:menu")
             } else return
-        if (System.currentTimeMillis() - p.at > 8_000L) {
-            pending = null
-            return
-        }
         pending = null
+        // 菜单兜底只消费一次，避免 8 秒窗口内每次 DB 写都重复触发恢复
+        menuRevokeAt = 0L
+        if (now - p.at > 8_000L) return
         if (!enabled()) return
         val snap = resolve(p.ids, p.talker)
         if (snap == null) {
@@ -247,9 +257,21 @@ object SelfRevokeRestore {
         }
         val key = snap.msgId.takeIf { it > 0 } ?: snap.msgSvrId
         val last = restored[key]
-        if (last != null && System.currentTimeMillis() - last < 15_000L) return
-        restore(snap, p.reedit, method)
-        restored[key] = System.currentTimeMillis()
+        if (last != null && now - last < 15_000L) return
+        // 去重标记必须在恢复之前写入：恢复内部的插入会再次命中已 Hook 的 DB/ORM 方法，
+        // 若延后写入会形成无限递归插入 → 主线程卡死 / ANR。
+        restored[key] = now
+        // 异步恢复：不在 DB Hook 回调栈里同步做插入，彻底避开重入与主线程卡顿。
+        mainHandler.post {
+            if (!restoring.compareAndSet(false, true)) return@post
+            try {
+                restore(snap, p.reedit, method)
+            } catch (t: Throwable) {
+                xlog("restore error: ${t.javaClass.simpleName}: ${t.message}")
+            } finally {
+                restoring.set(false)
+            }
+        }
     }
 
     /** 长按菜单点击「撤回」：只登记本地主动撤回链路的上下文，不吞事件。 */
@@ -432,8 +454,9 @@ object SelfRevokeRestore {
     }
 
     private fun enabled(): Boolean {
-        val o = AppFeatureConfig.load()
-        return o.antiRevoke && o.keepSelfRevoke
+        // 对方撤回与本地主动撤回统一走「撤后恢复」：只要防撤回总开关开启即生效，
+        // 不再依赖「保留自己撤回」，避免对方撤回时因该开关关闭而完全不恢复。
+        return AppFeatureConfig.load().antiRevoke
     }
 
     private fun isReeditBranch(content: String): Boolean {

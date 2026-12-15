@@ -47,6 +47,8 @@ object BottomTabFloatingHook {
     @Volatile private var floatingBar: WkFloatingBarView? = null
     @Volatile private var tabsAdapter: Any? = null
     @Volatile private var onTabClickMethod: Method? = null
+    /** 主界面 ViewPager 弱引用：onTabClick 缺失/签名变化时用于直接切页兜底 */
+    @Volatile private var tabsViewPagerRef: WeakReference<View>? = null
     @Volatile private var originalTabClickListener: View.OnClickListener? = null
     @Volatile private var lastHomeTapUptime = 0L
     @Volatile private var latestMainUnread = 0
@@ -640,7 +642,9 @@ object BottomTabFloatingHook {
         viewParent: ViewGroup
     ) {
         tabsAdapter = adapter
+        tabsViewPagerRef = WeakReference(viewPager)
         onTabClickMethod = findOnTabClick(adapter.javaClass)
+        xlog("inject adapter=${adapter.javaClass.name} onTabClick=$onTabClickMethod pager=${viewPager.javaClass.name}")
 
         // 未开启悬浮底栏/隐藏底栏时，仅保留 tabsAdapter 供切 Tab 使用，
         // 不做任何视觉副作用（不改导航栏、不屏蔽原生底栏、不注入悬浮栏）。
@@ -836,19 +840,89 @@ object BottomTabFloatingHook {
     }
 
     fun navigateToTab(index: Int) {
-        val adapter = tabsAdapter ?: return
-        val m = onTabClickMethod ?: return
         isTabProgrammaticClick.set(true)
         try {
-            m.isAccessible = true
-            m.invoke(adapter, index)
-        } catch (t: Throwable) {
-            xlog("onTabClick fail: ${t.message}")
+            invokeAdapterOnTabClick(index)
         } finally {
             isTabProgrammaticClick.set(false)
         }
+        // 8.0.79 上 TabsAdapter.onTabClick 可能改名/改签名或实例未注入，
+        // 旧实现在方法缺失时直接 return，点击悬浮底栏永远停在首页。
+        // 这里以 ViewPager 当前页为准做兜底：未切到目标页就直接 setCurrentItem，
+        // 微信原生的 onPageSelected/onPageScrolled 回调会同步标题与底栏选中态。
+        val pager = tabsViewPagerRef?.get()
+        if (pager != null) {
+            val current = readCurrentItem(pager)
+            if (current == null || current != index) {
+                val ok = setViewPagerItem(pager, index)
+                xlog("navigate index=$index adapterHandled=${onTabClickMethod != null} " +
+                    "current=$current pagerFallback=$ok")
+            }
+        } else {
+            xlog("navigate index=$index no pager ref (adapterHandled=${onTabClickMethod != null})")
+        }
         lastHomeTapUptime = if (index == 0) SystemClock.uptimeMillis() else 0L
         applyLauncherTitleForIndex(index)
+    }
+
+    /** 仅在方法确实接收 int/long 索引时调用，避免把 View 型点击回调强转 int 抛异常。 */
+    private fun invokeAdapterOnTabClick(index: Int): Boolean {
+        val adapter = tabsAdapter ?: return false
+        val m = onTabClickMethod ?: return false
+        val param = m.parameterTypes.firstOrNull() ?: return false
+        val arg: Any = when (param) {
+            Int::class.javaPrimitiveType, Integer::class.java -> index
+            Long::class.javaPrimitiveType, java.lang.Long::class.java -> index.toLong()
+            else -> {
+                xlog("onTabClick signature mismatch: ${m.name}(${param.name})")
+                return false
+            }
+        }
+        return runCatching {
+            m.isAccessible = true
+            m.invoke(adapter, arg)
+            true
+        }.onFailure { xlog("onTabClick fail: ${it.message}") }.getOrDefault(false)
+    }
+
+    private fun findReflectMethod(clazz: Class<*>, name: String, vararg params: Class<*>): Method? {
+        var c: Class<*>? = clazz
+        while (c != null) {
+            val m = runCatching { c!!.getDeclaredMethod(name, *params) }.getOrNull()
+            if (m != null) return m
+            c = c.superclass
+        }
+        return null
+    }
+
+    private fun readCurrentItem(pager: View): Int? {
+        val m = findReflectMethod(pager.javaClass, "getCurrentItem") ?: return null
+        return runCatching {
+            m.isAccessible = true
+            (m.invoke(pager) as? Number)?.toInt()
+        }.getOrNull()
+    }
+
+    private fun setViewPagerItem(pager: View, index: Int): Boolean {
+        val twoArg = findReflectMethod(
+            pager.javaClass, "setCurrentItem",
+            Integer.TYPE, java.lang.Boolean.TYPE
+        )
+        if (twoArg != null) {
+            val ok = runCatching {
+                twoArg.isAccessible = true
+                twoArg.invoke(pager, index, false)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        val oneArg = findReflectMethod(pager.javaClass, "setCurrentItem", Integer.TYPE)
+            ?: return false
+        return runCatching {
+            oneArg.isAccessible = true
+            oneArg.invoke(pager, index)
+            true
+        }.onFailure { xlog("setCurrentItem fail: ${it.message}") }.getOrDefault(false)
     }
 
     private fun onTabReselected(index: Int) {
@@ -1140,14 +1214,20 @@ object BottomTabFloatingHook {
     }
 
     private fun findOnTabClick(adapterClass: Class<*>): Method? {
+        var fallback: Method? = null
         var c: Class<*>? = adapterClass
         while (c != null) {
             for (m in c.declaredMethods) {
-                if (m.name == "onTabClick" && m.parameterTypes.size == 1) return m
+                if (m.name != "onTabClick" || m.parameterTypes.size != 1) continue
+                val p = m.parameterTypes[0]
+                if (p == Int::class.javaPrimitiveType || p == Integer::class.java ||
+                    p == Long::class.javaPrimitiveType || p == java.lang.Long::class.java
+                ) return m
+                if (fallback == null) fallback = m
             }
             c = c.superclass
         }
-        return null
+        return fallback
     }
 
     private fun extractTabClickListener(v: View): View.OnClickListener? {

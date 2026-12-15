@@ -175,7 +175,7 @@ fun LogsPager(onClose: () -> Unit = {}) {
         item(key = "diag") {
             SmallTitle(text = "适配与健康")
             Card(modifier = Modifier.fillMaxWidth()) {
-                BasicComponent(title = "当前微信", summary = wxVer ?: "未适配")
+                BasicComponent(title = "当前微信", summary = wxVer ?: "暂未适配")
                 BasicComponent(title = "探针汇总", summary = compat?.summaryLine() ?: "未生成报告")
                 BasicComponent(title = "未按预期加载", summary = run {
                     val nl = failNames + installPartial.map { it.name }

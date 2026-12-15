@@ -103,10 +103,12 @@ object VoiceForwardController {
             xlog("copy failed, reuse original voice file=${src.name}")
         }
 
-        val self = selfWxId(classLoader)
+        val self = selfWxId(classLoader).ifBlank { "weixin" }
         val durationMs = data.durationMs.coerceAtLeast(1000L).coerceAtMost(60_000L)
         val content = "$self:$durationMs:0"
         val createTime = System.currentTimeMillis() / 1000L
+        xlog("forward start ready=${MessageStorageBridge.ready()} target=$target " +
+            "short=$usedShort dur=${durationMs}ms favorite=${data.fromFavorite}")
 
         // 1) 构造 e9 并交给微信自己的消息插入入口（内部 doNotify → 列表重新 bind → 气泡样式重新应用）
         val msg = MessageStorageBridge.newMessage(classLoader, target)
@@ -272,10 +274,12 @@ object VoiceForwardController {
     private fun validTarget(target: String): Boolean {
         val t = target.trim()
         if (t.isEmpty() || t.length > 128) return false
-        if (t.equals("notifymessage", true) || t.equals("filehelper", true)) return false
+        if (t.equals("notifymessage", true)) return false
         if (t.startsWith("content://") || t.contains('/')) return false
+        // 文件传输助手是用户指定的测试目标，明确放行
+        if (t.equals("filehelper", true)) return true
         return t.endsWith("@chatroom") || t.endsWith("@im.chatroom") ||
-            t.startsWith("wxid_") || t.matches(Regex("[a-zA-Z][\\w@.\\-]{5,80}"))
+            t.startsWith("wxid_") || t.matches(Regex("[a-zA-Z][\\w@.\\-]{2,80}"))
     }
 
     private fun selfWxId(cl: ClassLoader): String = runCatching {

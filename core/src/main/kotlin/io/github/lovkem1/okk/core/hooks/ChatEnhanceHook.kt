@@ -64,6 +64,7 @@ object ChatEnhanceHook {
     private val firstSystemNoticeCleanedLogged = AtomicBoolean(false)
     private val firstVideoBindLogged = AtomicBoolean(false)
     private val voiceCallDumpLogged = AtomicBoolean(false)
+    private val firstVoiceSkinClearedLogged = AtomicBoolean(false)
     private val rowDispatchHooked = AtomicBoolean(false)
     private val neatBackgroundHooked = AtomicBoolean(false)
     private val recallTextHooked = AtomicBoolean(false)
@@ -705,7 +706,9 @@ object ChatEnhanceHook {
                 contentAnchor.setTag(R.id.abc_tag_swipe_target_row, itemView)
             }
         } else if (firstBubbleMissingLogged.compareAndSet(false, true)) {
-            xlog("bubble not found for non-text message type=$messageType")
+            xlog("bubble not found type=$messageType raw=${messageType and 0xFFFF} " +
+                "voice=${BubbleDrawablePolicy.isVoiceOrCallType(messageType)} " +
+                "row=${itemView.javaClass.name}")
         }
         // 视频/图片等无气泡消息：修正父容器 gravity，防止 ViewHolder 复用时残留文字气泡的对齐方向
         if (contentAnchor == null && MessageTimeLayoutPolicy.isMediaLikeMessageType(messageType)) {
@@ -822,6 +825,9 @@ object ChatEnhanceHook {
         }
         bubble.post(refresh)
         bubble.postDelayed(refresh, 96L)
+        // 语音播放/状态切换会异步重设内部子 View 的 StateListDrawable 背景，
+        // 多刷一次保证原生内芯不会重新盖住皮肤（不用 OnPreDraw，避免闪烁/性能回退）。
+        bubble.postDelayed(refresh, 320L)
     }
 
     private fun alignBubbleCluster(bubble: View, isSend: Boolean) {
@@ -1977,22 +1983,44 @@ object ChatEnhanceHook {
     }
 
     /**
-     * 语音/通话气泡套壳修复：微信把原生气泡填充色画在内部子视图的 GradientDrawable 上，
-     * 外层再套自定义 9.png 就会形成“皮肤外壳 + 原生内芯”。清除内部填充色块，只留自定义皮肤。
-     * 保留 ImageView 前景（波形帧/通话图标），只清 background。
+     * 语音/通话气泡套壳修复：微信把原生气泡填充画在内部子视图上。
+     * 8.0.79 语音行的时长 TextView 与 AnimImageView 用的是 StateListDrawable 状态气泡
+     * （不是 GradientDrawable），旧实现只清 Gradient/Color/Shape，原生内芯会把自定义
+     * 9.png 皮肤整个盖住 → 「气泡皮肤没有覆盖到语音」。
+     * 这里清掉内部所有填充型 background（含 9-patch / 状态列表 / 层叠 / 包装类），
+     * 只留根容器上的自定义皮肤；保留 ImageView 前景（波形帧/通话图标），不动 drawable。
      */
     private fun clearInnerBubbleFills(root: View) {
-        fun visit(v: View, depth: Int) {
-            if (depth > 5) return
-            // 根容器本身的背景是我们刚设的皮肤，不要清
-            if (v !== root) {
-                val bg = v.background
-                if (bg is android.graphics.drawable.GradientDrawable ||
-                    bg is android.graphics.drawable.ColorDrawable ||
-                    bg is android.graphics.drawable.ShapeDrawable
-                ) {
-                    v.background = null
+        fun isNativeBubbleFill(d: Drawable?): Boolean {
+            if (d == null) return false
+            return when (d) {
+                is android.graphics.drawable.GradientDrawable,
+                is android.graphics.drawable.ColorDrawable,
+                is android.graphics.drawable.ShapeDrawable,
+                is android.graphics.drawable.NinePatchDrawable,
+                is android.graphics.drawable.StateListDrawable,
+                is android.graphics.drawable.LevelListDrawable,
+                is android.graphics.drawable.LayerDrawable,
+                is android.graphics.drawable.InsetDrawable,
+                is android.graphics.drawable.ClipDrawable,
+                is android.graphics.drawable.ScaleDrawable,
+                is android.graphics.drawable.TransitionDrawable,
+                is android.graphics.drawable.DrawableContainer -> true
+                else -> d.javaClass.name.let { n ->
+                    // DrawableWrapper / RippleDrawable 等版本相关或隐藏包装类按类名兜底
+                    n.contains("RippleDrawable") || n.contains("DrawableWrapper") ||
+                        n.endsWith("StateListDrawable") || n.endsWith("NinePatchDrawable") ||
+                        n.endsWith("BubbleDrawable")
                 }
+            }
+        }
+        var cleared = 0
+        fun visit(v: View, depth: Int) {
+            if (depth > 8) return
+            // 根容器本身的背景是我们刚设的皮肤，不要清
+            if (v !== root && isNativeBubbleFill(v.background)) {
+                v.background = null
+                cleared++
             }
             if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
@@ -2001,6 +2029,9 @@ object ChatEnhanceHook {
             }
         }
         visit(root, 0)
+        if (cleared > 0 && firstVoiceSkinClearedLogged.compareAndSet(false, true)) {
+            xlog("voice bubble skin: cleared $cleared native fills under ${root.javaClass.name} id=${root.id}")
+        }
     }
 
     private fun addTimeToNonBubbleMessage(

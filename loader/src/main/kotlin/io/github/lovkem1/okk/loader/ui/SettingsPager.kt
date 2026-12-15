@@ -167,11 +167,11 @@ fun SettingsPager(onDarkChange: (Boolean) -> Unit, onClose: () -> Unit = {}) {
         item(key = "about_card") {
             val wxVer = remember {
                 runCatching { io.github.lovkem1.okk.core.compat.WeChatVersion.resolve(context) }.getOrNull()?.summary()
-                    ?: "未适配"
+                    ?: "暂未适配"
             }
             val adaptLabel = remember {
                 runCatching { io.github.lovkem1.okk.core.compat.WeChatVersion.resolve(context)?.supportLabel }
-                    .getOrNull() ?: "未适配"
+                    .getOrNull() ?: "暂未适配"
             }
             val modVer = remember {
                 io.github.lovkem1.okk.core.utils.ModuleVersion.resolve(

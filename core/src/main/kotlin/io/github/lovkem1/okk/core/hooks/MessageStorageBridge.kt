@@ -26,9 +26,52 @@ object MessageStorageBridge {
     }
 
     fun register(storageInstance: Any, insert: Method, msgSample: Any? = null) {
-        if (storage == null) storage = storageInstance
-        if (insertMethod == null) insertMethod = insert.apply { isAccessible = true }
-        if (messageClass == null && msgSample != null) messageClass = msgSample.javaClass
+        registerStorage(storageInstance)
+        registerInsert(insert)
+        if (msgSample != null) registerMessageClass(msgSample.javaClass)
+    }
+
+    /** install 期即可登记 f9.Nb 方法对象，不必等到该方法首次被调用。 */
+    fun registerInsert(method: Method) {
+        if (insertMethod == null) insertMethod = method.apply { isAccessible = true }
+    }
+
+    /** 任意 f9 实例方法被调用时登记消息库实例。 */
+    fun registerStorage(instance: Any) {
+        if (storage == null) storage = instance
+    }
+
+    fun registerMessageClass(clazz: Class<*>) {
+        if (messageClass == null) messageClass = clazz
+    }
+
+    /**
+     * install 期主动解析 MsgInfoStorage 单例：遍历若干已知持有类的静态无参方法，
+     * 取返回类型为 f9 的实例。纯反射、一次执行，不新增 DexKit 扫描。
+     */
+    fun resolveStorageFromClassLoader(classLoader: ClassLoader) {
+        if (storage != null) return
+        val f9 = runCatching { classLoader.loadClass("com.tencent.mm.storage.f9") }.getOrNull() ?: return
+        val holders = listOf(
+            "com.tencent.mm.kernel.a", "com.tencent.mm.kernel.b",
+            "com.tencent.mm.model.c", "com.tencent.mm.model.bg",
+            "com.tencent.mm.plugin.messenger.foundation.a1"
+        )
+        for (name in holders) {
+            val clazz = runCatching { classLoader.loadClass(name) }.getOrNull() ?: continue
+            for (m in clazz.declaredMethods) {
+                if (!java.lang.reflect.Modifier.isStatic(m.modifiers)) continue
+                if (m.parameterTypes.isNotEmpty()) continue
+                if (!f9.isAssignableFrom(m.returnType)) continue
+                val instance = runCatching {
+                    m.isAccessible = true
+                    m.invoke(null)
+                }.getOrNull() ?: continue
+                registerStorage(instance)
+                xlog("storage resolved via $name.${m.name}")
+                return
+            }
+        }
     }
 
     fun ready(): Boolean = storage != null && insertMethod != null
@@ -45,7 +88,7 @@ object MessageStorageBridge {
             }
             (result as? Number)?.toLong()
         }.onFailure {
-            android.util.Log.w("OKK-MsgStorage", "insert fail: ${it.javaClass.simpleName}: ${it.message}")
+            xlog("insert fail: ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull()
     }
 
@@ -64,23 +107,56 @@ object MessageStorageBridge {
 
     /** 直接把 ContentValues 插入 message 表（DB 兜底路径）。 */
     fun insertValues(values: ContentValues): Long? {
-        val db = dbInstance ?: return null
+        val db = dbInstance ?: run {
+            xlog("insertValues skip: no db instance")
+            return null
+        }
         return runCatching {
-            val m = db.javaClass.getMethod(
-                "insert",
-                String::class.java,
-                String::class.java,
-                ContentValues::class.java
+            val insert = findMethod(
+                db.javaClass, "insert",
+                String::class.java, String::class.java, ContentValues::class.java
             )
-            (m.invoke(db, "message", null, values) as? Number)?.toLong()
+            val conflict = findMethod(
+                db.javaClass, "insertWithOnConflict",
+                String::class.java, String::class.java, ContentValues::class.java,
+                Int::class.javaPrimitiveType!!
+            )
+            val result = when {
+                insert != null -> {
+                    insert.isAccessible = true
+                    insert.invoke(db, "message", null, values)
+                }
+                conflict != null -> {
+                    conflict.isAccessible = true
+                    conflict.invoke(db, "message", null, values, 0)
+                }
+                else -> {
+                    xlog("insertValues fail: no insert method on ${db.javaClass.name}")
+                    null
+                }
+            }
+            (result as? Number)?.toLong()
         }.onFailure {
-            android.util.Log.w("OKK-MsgStorage", "insertValues fail: ${it.message}")
+            xlog("insertValues fail: ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull()
+    }
+
+    private fun findMethod(clazz: Class<*>, name: String, vararg params: Class<*>): Method? {
+        var c: Class<*>? = clazz
+        while (c != null) {
+            val m = runCatching { c!!.getDeclaredMethod(name, *params) }.getOrNull()
+            if (m != null) return m
+            c = c.superclass
+        }
+        return null
     }
 
     /** f9.Nb 不可用时手动触发消息列表刷新（Log5/s0.doNotify）。 */
     fun notifyStorage() {
-        val st = storage ?: return
+        val st = storage ?: run {
+            xlog("notifyStorage skip: no storage instance")
+            return
+        }
         runCatching {
             var c: Class<*>? = st.javaClass
             while (c != null) {
@@ -137,5 +213,12 @@ object MessageStorageBridge {
             c = c.superclass
         }
         return null
+    }
+
+    private fun xlog(msg: String) {
+        android.util.Log.i("OKK-MsgStorage", msg)
+        runCatching {
+            io.github.lovkem1.okk.core.xposed.XposedBridge.log("[OKK-MsgStorage] $msg")
+        }
     }
 }

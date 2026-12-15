@@ -197,6 +197,12 @@ object AntiRevokeHook {
         }
 
         method.isAccessible = true
+        // install 期主动登记：冷启动后用户可能直接转发语音，此时 f9.Nb 还没被调用过，
+        // 若只靠 afterHookedMethod 懒注册，ready() 会恒为 false → 语音转发必然失败。
+        MessageStorageBridge.registerInsert(method)
+        method.parameterTypes.firstOrNull { it.name == "com.tencent.mm.storage.e9" }
+            ?.let { MessageStorageBridge.registerMessageClass(it) }
+        MessageStorageBridge.resolveStorageFromClassLoader(classLoader)
         XposedBridge.hookMethod(method, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val msgInfo = param.args.firstOrNull() ?: return
@@ -373,63 +379,36 @@ object AntiRevokeHook {
             return false
         }
 
-        val session = values.getAsString("talker")
-            ?: AntiRevokeLogic.extractSession(content)
-        val newMsgId = AntiRevokeLogic.extractNewMsgId(content)
-            .takeIf { it > 0L }
-            ?: values.longValue("msgSvrId")
-            ?: 0L
-        val original = resolveOriginal(
-            msgId = msgId,
-            msgSvrId = newMsgId,
-            talker = session
-        )
-        val self = AntiRevokeLogic.isSelfRevoke(content)
-        val senderWxId = AntiRevokeLogic.resolveSenderWxId(
-            self = self,
-            original = original,
-            sessionTalker = session,
-            revokeXml = content
-        )
-        // 仅作兜底：默认路径会直接用微信 replacemsg（已含备注）
-        val displayName = ContactDisplayNames.displayOrId(senderWxId, content)
-        if (!senderWxId.isNullOrBlank() && displayName != "对方") {
-            ContactDisplayNames.remember(senderWxId, displayName)
-        }
-        val update = RevokeUpdate(
-            table = MESSAGE_TABLE,
-            msgId = msgId,
-            type = type,
-            content = content
-        )
-        return when (
+        // 对方撤回：不在撤回前拦截、也不改写默认 values，让微信完整落下撤回提示。
+        // 原消息由 SelfRevokeRestore 在写完成后按完整快照恢复展示（防撤回）。
+        // 撤回提示行只保留微信原文案，头衔/实名尾注等旧装饰由 UI 层统一清理。
+        // 只有用户自定义了提示模板时才替换 content。
+        val template = options.revokeNoticeTemplate
+        if (options.revokeNotice && AntiRevokeLogic.isCustomTemplate(template)) {
+            val session = values.getAsString("talker")
+                ?: AntiRevokeLogic.extractSession(content)
+            val original = resolveOriginal(
+                msgId = msgId,
+                msgSvrId = AntiRevokeLogic.extractNewMsgId(content),
+                talker = session
+            )
             val action = AntiRevokeLogic.analyze(
-                update = update,
+                update = RevokeUpdate(MESSAGE_TABLE, msgId, type, content),
                 original = original,
                 keepSelf = options.keepSelfRevoke,
-                noticeTemplate = options.revokeNoticeTemplate,
-                showNotice = options.revokeNotice,
+                noticeTemplate = template,
+                showNotice = true,
                 sessionTalker = session,
-                displayName = displayName
+                displayName = null
             )
-        ) {
-            RevokeAction.Ignore -> false
-            is RevokeAction.KeepRevokeNotice -> {
-                if (!options.revokeNotice) {
-                    xlog("BLOCKED DB revoke without notice msgId=$msgId")
-                    true
-                } else {
-                    values.put("type", RECALL_TYPE)
-                    values.put("content", action.content)
-                    xlog(
-                        "KEPT DB recall notice via $methodName msgId=$msgId " +
-                            "wxid=$senderWxId name=$displayName type=${original?.type} " +
-                            "snippet=${action.content.take(48)}"
-                    )
-                    false
-                }
+            if (action is RevokeAction.KeepRevokeNotice) {
+                values.put("type", RECALL_TYPE)
+                values.put("content", action.content)
+                xlog("KEPT custom recall notice via $methodName msgId=$msgId")
             }
         }
+        xlog("peer revoke DB pass-through msgId=$msgId (restore after write)")
+        return false
     }
 
     private fun cacheOriginalFromValues(msgId: Long, type: Int, content: String, values: ContentValues) {
