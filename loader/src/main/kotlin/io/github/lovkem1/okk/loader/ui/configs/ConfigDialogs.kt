@@ -806,162 +806,81 @@ fun ThemeWallpaperConfigDialog(onDismiss: () -> Unit) {
     }
 }
 
-// ── 虚拟定位 ──
+// ── 虚拟定位（手动输入经纬度 + 严格校验）──
 
 @Composable
 fun LocationConfigDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val host = context as? Activity
     val (initLa, initLo) = remember { VirtualLocationConfig.ensureInitialCoords(context) }
     var latText by remember { mutableStateOf(VirtualLocationConfig.fmt(initLa)) }
     var lonText by remember { mutableStateOf(VirtualLocationConfig.fmt(initLo)) }
-    var mapPickToken by remember { mutableStateOf(0) }
-    var pickMode by remember { mutableIntStateOf(VirtualLocationConfig.mapViewType()) }
-
-    // 微信地图选点完成后自动回填经纬度（最长等待 2 分钟）
-    LaunchedEffect(mapPickToken) {
-        if (mapPickToken == 0) return@LaunchedEffect
-        var attempts = 0
-        while (attempts < 120) {
-            delay(1000)
-            attempts++
-            val pair = VirtualLocationConfig.readMapPickResult(consume = true)
-            if (pair != null) {
-                latText = VirtualLocationConfig.fmt(pair.first)
-                lonText = VirtualLocationConfig.fmt(pair.second)
-                PublicConfigStore.put("virtual_location_latitude", latText, true)
-                PublicConfigStore.put("virtual_location_longitude", lonText, true)
-                Toast.makeText(context, "已选点 $latText, $lonText", Toast.LENGTH_SHORT).show()
-                return@LaunchedEffect
-            }
-        }
-    }
+    var errorText by remember { mutableStateOf("") }
 
     ConfigDialog(title = "虚拟定位设置", onDismiss = onDismiss) {
         Column(Modifier.padding(vertical = 4.dp)) {
             Text(
-                text = "纬度 (Latitude)",
+                text = "纬度 (Latitude)，范围 -90 ~ 90",
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 4.dp)
             )
             TextField(
                 value = latText,
-                onValueChange = { v ->
-                    latText = v
-                    runCatching { PublicConfigStore.put("virtual_location_latitude", v, true) }
-                },
+                onValueChange = { v -> latText = v; errorText = "" },
                 modifier = Modifier.fillMaxWidth()
             )
         }
         Column(Modifier.padding(vertical = 4.dp)) {
             Text(
-                text = "经度 (Longitude)",
+                text = "经度 (Longitude)，范围 -180 ~ 180",
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 4.dp)
             )
             TextField(
                 value = lonText,
-                onValueChange = { v ->
-                    lonText = v
-                    runCatching { PublicConfigStore.put("virtual_location_longitude", v, true) }
-                },
+                onValueChange = { v -> lonText = v; errorText = "" },
                 modifier = Modifier.fillMaxWidth()
             )
         }
-
-        ConfigSectionLabel("选点模式（地图一闪就退说明该值不对，换一个再试）")
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf(1, 2, 7).forEach { m ->
-                val selected = pickMode == m
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (selected) MiuixTheme.colorScheme.primary
-                            else MiuixTheme.colorScheme.surfaceContainer
-                        )
-                        .clickable {
-                            pickMode = m
-                            VirtualLocationConfig.setMapViewType(m)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = m.toString(),
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                        color = if (selected) MiuixTheme.colorScheme.onPrimary
-                        else MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    )
-                }
-            }
+        if (errorText.isNotEmpty()) {
+            Text(
+                text = errorText,
+                color = Color(0xFFE53935),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
         }
 
-        ConfigButton(text = "微信地图选点", primary = true) {
-            // 虚拟定位已暂停。这条路径直接 startActivityForResult(RedirectUI)，不经过
-            // WeChatMapPickBridge：RedirectUI 会继续拉起 SoSoProxyUI，缺必需 extra 时
-            // 微信当场 NPE 闪退（Unable to start activity SoSoProxyUI）。必须从源头掐断。
-            if (io.github.lovkem1.okk.core.compat.FeatureSuspend.contains(VirtualLocationConfig.KEY_ENABLED)) {
-                Toast.makeText(
-                    context,
-                    io.github.lovkem1.okk.core.compat.FeatureSuspend.HINT,
-                    Toast.LENGTH_SHORT
-                ).show()
+        ConfigSectionLabel("手动输入坐标；仅校验通过的值会被缓存与应用")
+
+        ConfigButton(text = "保存坐标并生效") {
+            val la = VirtualLocationConfig.parseCoordinate(latText, true)
+            val lo = VirtualLocationConfig.parseCoordinate(lonText, false)
+            val valid = if (la != null && lo != null) VirtualLocationConfig.validate(la, lo) else null
+            if (valid == null) {
+                errorText = "坐标格式或范围无效（纬度 -90~90，经度 -180~180）"
+                Toast.makeText(context, errorText, Toast.LENGTH_SHORT).show()
                 return@ConfigButton
             }
-            val la = latText.toDoubleOrNull() ?: initLa
-            val lo = lonText.toDoubleOrNull() ?: initLo
-            // 先同步当前坐标到公共配置，再写选点请求
-            VirtualLocationConfig.writePublic(true, la, lo, context, async = false)
-            VirtualLocationConfig.requestMapPick()
-            // 默认地图中心使用真实系统位置，便于直接选取当前所在地；取不到时回退当前坐标
-            val real = VirtualLocationConfig.resolveDeviceLocation(context)
-            val centerLat = real?.first ?: la
-            val centerLon = real?.second ?: lo
-            // 直接拉起微信内置地图 RedirectUI（与 WeChatMapPickBridge 同 Intent/请求码，结果由桥接写回）
-            val ok = host?.let { act ->
-                runCatching {
-                    val clazz = Class.forName(
-                        "com.tencent.mm.plugin.location.ui.RedirectUI",
-                        false,
-                        act.classLoader
-                    )
-                    val pickIntent = android.content.Intent(act, clazz).apply {
-                        VirtualLocationConfig.putPickerExtras(this, act.classLoader, centerLat, centerLon)
-                    }
-                    act.startActivityForResult(pickIntent, 0xAC07)
-                    true
-                }.getOrDefault(false)
-            } ?: false
-            if (ok) {
-                // 已经由当前进程直接拉起，清掉请求，避免微信 onResume 再拉起一次
-                VirtualLocationConfig.clearMapPickRequest()
-                mapPickToken++
-                Toast.makeText(context, "已打开微信地图，请选择位置", Toast.LENGTH_SHORT).show()
-            } else {
-                // 模块界面不在微信进程内时由微信桥接负责拉起
-                Toast.makeText(context, "请切换到微信，地图将自动打开", Toast.LENGTH_SHORT).show()
-            }
+            latText = VirtualLocationConfig.fmt(valid.first)
+            lonText = VirtualLocationConfig.fmt(valid.second)
+            PublicConfigStore.put(VirtualLocationConfig.KEY_LATITUDE, latText, true)
+            PublicConfigStore.put(VirtualLocationConfig.KEY_LONGITUDE, lonText, true)
+            VirtualLocationConfig.writePublic(true, valid.first, valid.second, context, async = false)
+            errorText = ""
+            Toast.makeText(context, "坐标已保存并激活", Toast.LENGTH_SHORT).show()
         }
-
         ConfigButton(text = "自动填入当前真实位置", primary = false) {
             val pair = VirtualLocationConfig.resolveDeviceLocation(context)
-            if (pair == null) {
-                Toast.makeText(context, "无法获取当前位置", Toast.LENGTH_SHORT).show()
+            val valid = pair?.let { VirtualLocationConfig.validate(it.first, it.second) }
+            if (valid == null) {
+                Toast.makeText(context, "无法获取有效的当前位置", Toast.LENGTH_SHORT).show()
             } else {
-                latText = VirtualLocationConfig.fmt(pair.first)
-                lonText = VirtualLocationConfig.fmt(pair.second)
-                PublicConfigStore.put("virtual_location_latitude", latText, true)
-                PublicConfigStore.put("virtual_location_longitude", lonText, true)
-                Toast.makeText(context, "已填入并保存当前坐标", Toast.LENGTH_SHORT).show()
+                latText = VirtualLocationConfig.fmt(valid.first)
+                lonText = VirtualLocationConfig.fmt(valid.second)
+                errorText = ""
+                Toast.makeText(context, "已填入当前坐标，请点保存生效", Toast.LENGTH_SHORT).show()
             }
         }
         ConfigButton(text = "重置位置（恢复真实定位）", primary = false) {
@@ -969,18 +888,13 @@ fun LocationConfigDialog(onDismiss: () -> Unit) {
             if (real == null) {
                 Toast.makeText(context, "无法获取真实位置，请开启定位后再试", Toast.LENGTH_SHORT).show()
             } else {
-                // 关闭虚拟定位并写回真实设备坐标
                 VirtualLocationConfig.resetToDefault(context, async = false)
+                VirtualLocationConfig.clearLegacyState()
                 latText = VirtualLocationConfig.fmt(real.first)
                 lonText = VirtualLocationConfig.fmt(real.second)
+                errorText = ""
                 Toast.makeText(context, "已恢复真实定位并关闭虚拟定位", Toast.LENGTH_SHORT).show()
             }
-        }
-        ConfigButton(text = "保存坐标并生效") {
-            val la = latText.toDoubleOrNull() ?: initLa
-            val lo = lonText.toDoubleOrNull() ?: initLo
-            VirtualLocationConfig.writePublic(true, la, lo, context, async = false)
-            Toast.makeText(context, "坐标已保存并激活", Toast.LENGTH_SHORT).show()
         }
     }
 }

@@ -75,19 +75,12 @@ object AntiRevokeLogic {
         val template = noticeTemplate.ifBlank { DEFAULT_NOTICE_TEMPLATE }
         val useCustomTemplate = isCustomTemplate(template)
 
-        // —— 默认路径：微信系统句已带备注/昵称，原样保留（和改变量前一样稳）——
+        // —— 默认路径：只保留微信原有的撤回提示内容 ——
+        // 不加 [已阻止]、不追加原消息内容片段、不重拼姓名，避免撤回提示带上旧装饰/多余信息。
         if (!useCustomTemplate) {
-            val notice = when {
-                self -> markBlocked("你撤回了一条消息")
-                // 系统句干净且含「撤回」→ 直接用
-                isUsableWechatRevokeSentence(replacement) -> markBlocked(replacement)
-                // 否则再拼模板（名字从系统句 / 通讯录取）
-                else -> {
-                    val name = resolveName(self, replacement, update.content, displayName)
-                    formatNotice(DEFAULT_NOTICE_TEMPLATE, name, "")
-                }
-            }
-            return RevokeAction.KeepRevokeNotice(notice)
+            return RevokeAction.KeepRevokeNotice(
+                replacement.takeIf { it.isNotBlank() } ?: update.content
+            )
         }
 
         // —— 自定义模板：只填安全变量 ——

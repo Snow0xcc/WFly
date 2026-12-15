@@ -49,33 +49,35 @@ object VirtualLocationHook {
     }
 
     /**
-     * 判断当前调用栈是否来自模块自己的配置/选点代码。
-     * 这些代码要拿**真实**系统位置（选点地图初始中心、自动填入当前坐标），不能被伪造值污染。
+     * 判断当前调用栈是否来自模块自己的配置代码。
+     * 配置代码要拿**真实**系统位置（自动填入当前坐标），不能被伪造值污染。
      */
     private fun calledFromOwnConfig(): Boolean {
-        val stack = Thread.currentThread().stackTrace
-        for (e in stack) {
-            val n = e.className
-            if (n.endsWith("core.hooks.VirtualLocationConfig") ||
-                n.endsWith("core.hooks.WeChatMapPickBridge")
-            ) {
-                return true
-            }
+        return Thread.currentThread().stackTrace.any {
+            it.className.endsWith("core.hooks.VirtualLocationConfig")
         }
-        return false
     }
 
     fun install(context: Context, classLoader: ClassLoader, modulePath: String? = null) {
         if (!installed.compareAndSet(false, true)) return
+        // 任何 Hook 异常都必须安全跳过，不得阻塞微信启动
+        runCatching { VirtualLocationConfig.clearLegacyState() }
+            .onFailure { xlog("clear legacy state fail: ${it.message}") }
         // 暂不适配：设置页置灰的同时不安装 hook，避免提示成功但位置没变
         if (io.github.lovkem1.okk.core.compat.FeatureSuspend.contains(VirtualLocationConfig.KEY_ENABLED)) {
             xlog("install skipped: suspended (${io.github.lovkem1.okk.core.compat.FeatureSuspend.HINT})")
             return
         }
         xlog("install enabled=${VirtualLocationConfig.isEnabled()}")
-        hookAndroidLocation()
-        hookLocationManager()
-        installDexKitHooks(context, classLoader, modulePath)
+        listOf(
+            "androidLocation" to { hookAndroidLocation() },
+            "locationManager" to { hookLocationManager() },
+            "dexKit" to { installDexKitHooks(context, classLoader, modulePath) }
+        ).forEach { (label, block) ->
+            runCatching { block() }.onFailure {
+                xlog("install $label skipped after error: ${it.javaClass.simpleName}: ${it.message}")
+            }
+        }
     }
 
     /**

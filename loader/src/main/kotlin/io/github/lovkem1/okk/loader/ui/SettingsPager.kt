@@ -166,7 +166,12 @@ fun SettingsPager(onDarkChange: (Boolean) -> Unit, onClose: () -> Unit = {}) {
         }
         item(key = "about_card") {
             val wxVer = remember {
-                runCatching { io.github.lovkem1.okk.core.compat.WeChatVersion.resolve(context) }.getOrNull()?.summary() ?: "未检测"
+                runCatching { io.github.lovkem1.okk.core.compat.WeChatVersion.resolve(context) }.getOrNull()?.summary()
+                    ?: "未适配"
+            }
+            val adaptLabel = remember {
+                runCatching { io.github.lovkem1.okk.core.compat.WeChatVersion.resolve(context)?.supportLabel }
+                    .getOrNull() ?: "未适配"
             }
             val modVer = remember {
                 io.github.lovkem1.okk.core.utils.ModuleVersion.resolve(
@@ -176,7 +181,8 @@ fun SettingsPager(onDarkChange: (Boolean) -> Unit, onClose: () -> Unit = {}) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 PrefArrow(title = "版本", summary = "v${modVer.first} (Build ${modVer.second})", icon = MaterialSymbols.Outlined.Label)
                 PrefArrow(title = "目标作用域", summary = "com.tencent.mm")
-                PrefArrow(title = "适配版本范围", summary = io.github.lovkem1.okk.core.compat.WeChatVersion.PRIMARY_RANGE_LABEL)
+                PrefArrow(title = "主适配版本", summary = io.github.lovkem1.okk.core.compat.WeChatVersion.PRIMARY_RANGE_LABEL)
+                PrefArrow(title = "适配状态", summary = adaptLabel)
                 PrefArrow(title = "当前运行微信", summary = wxVer)
                 PrefArrow(title = "配置文件路径", summary = "/storage/emulated/0/Android/media/com.tencent.mm/OKK/")
                 BasicComponent(

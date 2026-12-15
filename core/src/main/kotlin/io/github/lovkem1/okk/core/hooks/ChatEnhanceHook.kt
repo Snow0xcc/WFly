@@ -538,6 +538,11 @@ object ChatEnhanceHook {
 
         itemView.setTag(R.id.abc_tag_message_object, message)
         tagBindingContext(itemView, holder, adapter)
+        // 撤回提示：清掉旧消息装饰与缓存绑定，不进入任何装饰/时间/气泡逻辑
+        if (RevokeNoticeDecoration.isRevokeNotice(message)) {
+            RevokeNoticeDecoration.clear(holder, itemView)
+            return
+        }
         val messageType = readIntPreferField(message, "field_type", "getType") ?: 0
         val rawType = messageType and 0xFFFF
         val isVideoMessage = rawType == 43 || rawType == 62
@@ -614,6 +619,10 @@ object ChatEnhanceHook {
     }
 
     private fun enhanceMessageRow(holder: Any, itemView: View, message: Any, classLoader: ClassLoader) {
+        if (RevokeNoticeDecoration.isRevokeNotice(message)) {
+            RevokeNoticeDecoration.clear(holder, itemView)
+            return
+        }
         val createTime = readLong(message, "getCreateTime", "field_createTime")
         if (createTime == null) {
             if (firstCreateTimeNullLogged.compareAndSet(false, true)) {

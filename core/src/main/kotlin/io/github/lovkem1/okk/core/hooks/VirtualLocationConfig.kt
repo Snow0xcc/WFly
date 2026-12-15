@@ -2,7 +2,6 @@ package io.github.lovkem1.okk.core.hooks
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.location.Location
 import android.location.LocationManager
 import java.io.File
@@ -11,13 +10,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 虚拟定位配置 + 地图选点请求/结果（公共文件，微信进程可读）。
+ * 虚拟定位配置（公共文件，微信进程可读）。
  *
- * 路径：`/storage/emulated/0/Android/media/com.tencent.mm/OKK/`
- * - `achat_config.properties` 中 virtual_location_* 键
- * - `map_pick_request` 选点请求
- * - `map_pick_result` 选点结果
- *
+ * 路径：`/storage/emulated/0/Android/media/com.tencent.mm/OKK/achat_config.properties`
+ * 坐标一律由设置页手动输入，经 [parseCoordinate] / [validate] 校验后才允许缓存或应用。
  * 默认坐标：优先 [resolveDeviceLocation]（用户当前真实位置），拿不到时才用 [FALLBACK_*]。
  */
 object VirtualLocationConfig {
@@ -25,10 +21,6 @@ object VirtualLocationConfig {
     const val KEY_LATITUDE = "virtual_location_latitude"
     const val KEY_LONGITUDE = "virtual_location_longitude"
     const val KEY_UPDATED = "virtual_location_updated"
-
-    /** 微信 RedirectUI 的 map_view_type；不同微信版本「选点模式」取值不同，做成可调。 */
-    const val KEY_MAP_VIEW_TYPE = "virtual_location_map_view_type"
-    const val DEFAULT_MAP_VIEW_TYPE = 3
 
     /** 仅当无法读取系统定位时的兜底（不再使用泰国帕安坐标） */
     const val FALLBACK_LATITUDE = 39.9042
@@ -47,8 +39,7 @@ object VirtualLocationConfig {
 
     private const val PUBLIC_DIR = "/storage/emulated/0/Android/media/com.tencent.mm/OKK"
     private const val PUBLIC_FILE = "achat_config.properties"
-    private const val REQUEST_FILE = "map_pick_request"
-    private const val RESULT_FILE = "map_pick_result"
+    private val COORD_PATTERN = Regex("""^[+-]?(\d{1,3}(\.\d{1,10})?|\.\d{1,10})$""")
 
     @Volatile
     private var lastLoad = 0L
@@ -82,15 +73,15 @@ object VirtualLocationConfig {
         }
 
         cachedEnabled = PublicConfigStore.getBoolean(KEY_ENABLED, false)
-        val latRaw = PublicConfigStore.getString(KEY_LATITUDE, "")
-        val lonRaw = PublicConfigStore.getString(KEY_LONGITUDE, "")
-        val la = latRaw.toDoubleOrNull()?.coerceIn(-90.0, 90.0)
-        val lo = lonRaw.toDoubleOrNull()?.coerceIn(-180.0, 180.0)
-        if (la != null && lo != null && !isLegacyUnset(la, lo)) {
-            cachedLat = la
-            cachedLon = lo
+        val la = parseCoordinate(PublicConfigStore.getString(KEY_LATITUDE, ""), true)
+        val lo = parseCoordinate(PublicConfigStore.getString(KEY_LONGITUDE, ""), false)
+        val valid = if (la != null && lo != null) validate(la, lo) else null
+        if (valid != null) {
+            cachedLat = valid.first
+            cachedLon = valid.second
         } else {
-            // 未配置或旧默认：用兜底；UI 层会再刷成设备定位
+            // 非法值不得缓存或应用：关闭功能并回到兜底
+            cachedEnabled = false
             cachedLat = FALLBACK_LATITUDE
             cachedLon = FALLBACK_LONGITUDE
         }
@@ -101,57 +92,40 @@ object VirtualLocationConfig {
     fun latitude(): Double = load().second
     fun longitude(): Double = load().third
 
-    /**
-     * 地图选点使用的 `map_view_type`。
-     * 只有 1/2/7/9 是「普通地图选点」分支（RedirectUI 会走 kwebmap_slat/lng 并拉起 SoSoProxyUI）。
-     * 6 是实时位置共享（track room）分支，3 是位置详情分享分支，直接拿来当选点入口会因缺少
-     * map_talker_name 等参数在 SoSoProxyUI.onCreate 空指针闪退（并触发微信安全模式）。
-     */
-    fun mapViewType(): Int {
-        val v = PublicConfigStore.getInt(KEY_MAP_VIEW_TYPE, DEFAULT_MAP_VIEW_TYPE)
-        return if (v in SAFE_PICK_MODES) v else 1
-    }
-
-    private val SAFE_PICK_MODES = setOf(1, 2, 7)
-
-    fun setMapViewType(value: Int) {
-        val safe = if (value in SAFE_PICK_MODES) value else 1
-        PublicConfigStore.put(KEY_MAP_VIEW_TYPE, safe.toString(), async = false)
-    }
-
-    /** 取当前登录微信号；拿不到时返回空串，至少不会触发 map_talker_name 空指针。 */
-    fun selfWxId(cl: ClassLoader?): String {
-        if (cl == null) return ""
-        return runCatching {
-            val clazz = cl.loadClass("l41.y1")
-            val m = clazz.declaredMethods.firstOrNull {
-                it.name == "u" && it.parameterTypes.isEmpty() && it.returnType == String::class.java
-            } ?: return@runCatching ""
-            m.isAccessible = true
-            (m.invoke(null) as? String).orEmpty()
-        }.getOrDefault("")
-    }
-
-    /**
-     * 给 RedirectUI 补齐必备 extra。
-     * - map_talker_name：SoSoProxyUI 初始化时 di3.w0.e 会直接对它调用 contains("@chatroom")，
-     *   缺失就是 NPE（微信 8.0.79 实测）。
-     * - kwebmap_slat/lng：初始中心点，避免依赖 GPS 定位失败。
-     */
-    fun putPickerExtras(intent: Intent, cl: ClassLoader?, lat: Double, lon: Double) {
-        val self = selfWxId(cl)
-        intent.putExtra("map_view_type", mapViewType())
-        intent.putExtra("map_talker_name", self)
-        intent.putExtra("map_sender_name", self)
-        intent.putExtra("fromWhereShare", "chatting")
-        intent.putExtra("kwebmap_slat", lat)
-        intent.putExtra("kwebmap_lng", lon)
-        intent.putExtra("kwebmap_scale", 0)
-        intent.putExtra("Kwebmap_locaion", "")
-    }
-
     fun invalidate() {
         lastLoad = 0L
+    }
+
+    /** 格式校验：只允许十进制数字，拒绝 NaN/Inf/科学计数法/带单位文本。 */
+    fun parseCoordinate(text: String?, isLat: Boolean): Double? {
+        val t = text?.trim().orEmpty()
+        if (!COORD_PATTERN.matches(t)) return null
+        val v = t.toDoubleOrNull() ?: return null
+        if (!v.isFinite()) return null
+        val limit = if (isLat) 90.0 else 180.0
+        if (v < -limit || v > limit) return null
+        return v
+    }
+
+    /** 有效性校验（含历史误用默认），非法值返回 null。 */
+    fun validate(lat: Double, lon: Double): Pair<Double, Double>? {
+        if (!lat.isFinite() || !lon.isFinite()) return null
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+        if (isLegacyUnset(lat, lon)) return null
+        return lat to lon
+    }
+
+    /** 清理旧位置缓存、静态脏状态与遗留的地图选点文件。 */
+    fun clearLegacyState() {
+        cachedEnabled = false
+        cachedLat = FALLBACK_LATITUDE
+        cachedLon = FALLBACK_LONGITUDE
+        lastLoad = 0L
+        runCatching {
+            for (n in listOf("map_pick_request", "map_pick_result")) {
+                File(PUBLIC_DIR, n).delete()
+            }
+        }
     }
 
     fun isLegacyUnset(lat: Double, lon: Double): Boolean {
@@ -239,23 +213,21 @@ object VirtualLocationConfig {
     /** 把 UI 里未设置/旧泰国默认 填成设备位置并写回（不强制开启虚拟定位） */
     fun ensureInitialCoords(context: Context): Pair<Double, Double> {
         invalidate()
+        clearLegacyState()
         val en = PublicConfigStore.getBoolean(KEY_ENABLED, false)
-        val la = PublicConfigStore.getString(KEY_LATITUDE, "").toDoubleOrNull()
-        val lo = PublicConfigStore.getString(KEY_LONGITUDE, "").toDoubleOrNull()
-        if (la != null && lo != null && !isLegacyUnset(la, lo) && en) {
-            return la to lo
-        }
-        // 已有用户自定义坐标且开着定位：保留
-        if (la != null && lo != null && !isLegacyUnset(la, lo)) {
-            return la to lo
+        val la = parseCoordinate(PublicConfigStore.getString(KEY_LATITUDE, ""), true)
+        val lo = parseCoordinate(PublicConfigStore.getString(KEY_LONGITUDE, ""), false)
+        val valid = if (la != null && lo != null) validate(la, lo) else null
+        if (valid != null) {
+            if (valid.first.isFinite() && valid.second.isFinite()) clearLegacyState()
+            return valid
         }
         val (dla, dlo) = defaultCoords(context, preferDevice = true)
-        // 只在未配置时写入默认，不打开开关
-        if (la == null || lo == null || isLegacyUnset(la, lo)) {
-            PublicConfigStore.put(KEY_LATITUDE, fmt(dla), async = false)
-            PublicConfigStore.put(KEY_LONGITUDE, fmt(dlo), async = false)
-            writePublic(en, dla, dlo, context, async = false)
-        }
+        // 非法值直接写回合法默认值，不打开开关
+        PublicConfigStore.put(KEY_LATITUDE, fmt(dla), async = false)
+        PublicConfigStore.put(KEY_LONGITUDE, fmt(dlo), async = false)
+        PublicConfigStore.putBoolean(KEY_ENABLED, false, async = false)
+        writePublic(false, dla, dlo, context, async = false)
         return dla to dlo
     }
 
@@ -266,8 +238,9 @@ object VirtualLocationConfig {
         context: Context? = null,
         async: Boolean = true
     ) {
-        val la = lat.coerceIn(-90.0, 90.0)
-        val lo = lon.coerceIn(-180.0, 180.0)
+        val valid = validate(lat, lon) ?: return
+        val la = valid.first
+        val lo = valid.second
         cachedEnabled = enabled
         cachedLat = la
         cachedLon = lo
@@ -326,75 +299,6 @@ object VirtualLocationConfig {
         }
     }
 
-    // ── 地图选点：模块写 request，微信进程读并拉起 RedirectUI，写 result ──
-
-    fun requestMapPick() {
-        val f = File(PUBLIC_DIR, REQUEST_FILE)
-        runCatching {
-            f.parentFile?.mkdirs()
-            f.writeText("ts=${System.currentTimeMillis()}\n", Charsets.UTF_8)
-        }
-        // 清旧结果，避免读到上一次
-        runCatching { File(PUBLIC_DIR, RESULT_FILE).delete() }
-    }
-
-    fun hasPendingMapPick(maxAgeMs: Long = 120_000L): Boolean {
-        val f = File(PUBLIC_DIR, REQUEST_FILE)
-        if (!f.isFile) return false
-        val text = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: return false
-        val ts = text.lineSequence()
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("ts=") }
-            ?.removePrefix("ts=")
-            ?.toLongOrNull()
-            ?: f.lastModified()
-        return System.currentTimeMillis() - ts <= maxAgeMs
-    }
-
-    fun clearMapPickRequest() {
-        runCatching { File(PUBLIC_DIR, REQUEST_FILE).delete() }
-    }
-
-    fun writeMapPickResult(lat: Double, lon: Double) {
-        val f = File(PUBLIC_DIR, RESULT_FILE)
-        runCatching {
-            f.parentFile?.mkdirs()
-            f.writeText(
-                buildString {
-                    appendLine("lat=${String.format(Locale.US, "%.6f", lat)}")
-                    appendLine("lon=${String.format(Locale.US, "%.6f", lon)}")
-                    appendLine("ts=${System.currentTimeMillis()}")
-                },
-                Charsets.UTF_8
-            )
-        }
-        clearMapPickRequest()
-        // 同时写入配置坐标
-        writePublic(enabled = true, lat = lat, lon = lon, async = false)
-    }
-
-    /**
-     * 读取选点结果；[consume] 为 true 时读完删除。
-     */
-    fun readMapPickResult(consume: Boolean = true): Pair<Double, Double>? {
-        val f = File(PUBLIC_DIR, RESULT_FILE)
-        if (!f.isFile) return null
-        val map = runCatching {
-            f.readText(Charsets.UTF_8).lineSequence()
-                .map { it.trim() }
-                .filter { it.contains('=') }
-                .associate {
-                    val i = it.indexOf('=')
-                    it.substring(0, i) to it.substring(i + 1)
-                }
-        }.getOrNull() ?: return null
-        val lat = map["lat"]?.toDoubleOrNull() ?: return null
-        val lon = map["lon"]?.toDoubleOrNull() ?: return null
-        if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
-        if (consume) runCatching { f.delete() }
-        return lat to lon
-    }
-
     private fun loadFromPublic(): Triple<Boolean, Double, Double>? {
         val files = listOf(
             File(PUBLIC_DIR, PUBLIC_FILE),
@@ -406,15 +310,15 @@ object VirtualLocationConfig {
                 ?: continue
             if (!map.containsKey(KEY_ENABLED) && !map.containsKey(KEY_LATITUDE)) continue
             val en = map[KEY_ENABLED].equals("true", ignoreCase = true)
-            val la = map[KEY_LATITUDE]?.toDoubleOrNull()?.coerceIn(-90.0, 90.0)
-                ?: FALLBACK_LATITUDE
-            val lo = map[KEY_LONGITUDE]?.toDoubleOrNull()?.coerceIn(-180.0, 180.0)
-                ?: FALLBACK_LONGITUDE
-            // 旧版本写死过泰国坐标，视为「未设置」，避免开启后直接跳到帕安
-            if (isLegacyUnset(la, lo)) {
-                return Triple(en, FALLBACK_LATITUDE, FALLBACK_LONGITUDE)
+            val la = parseCoordinate(map[KEY_LATITUDE], true)
+            val lo = parseCoordinate(map[KEY_LONGITUDE], false)
+            val valid = if (la != null && lo != null) validate(la, lo) else null
+            // 非法值（含旧版本写死的泰国坐标）一律不应用，且连带关闭功能
+            return if (valid == null) {
+                Triple(false, FALLBACK_LATITUDE, FALLBACK_LONGITUDE)
+            } else {
+                Triple(en, valid.first, valid.second)
             }
-            return Triple(en, la, lo)
         }
         return null
     }

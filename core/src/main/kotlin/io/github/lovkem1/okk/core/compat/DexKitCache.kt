@@ -13,6 +13,8 @@ object DexKitCache {
     @Volatile private var isLoaded = false
     private val cacheMap = ConcurrentHashMap<String, String>()
     @Volatile private var cacheFile: File? = null
+    /** 内存与磁盘是否不一致；probe 收尾的 flush 只在该标记为 true 时落盘。 */
+    @Volatile private var dirty = false
 
     private fun ensureLoaded(context: Context) {
         if (isLoaded) return
@@ -55,11 +57,18 @@ object DexKitCache {
                 tmp.copyTo(file, overwrite = true)
                 tmp.delete()
             }
-        }
+            dirty = false
+        }.onFailure { xlog("save err: $it") }
     }
 
-    /** 兼容：探针完成等明确节点的主动落盘（当前实现每次 put 已同步落盘，此处为空操作）。 */
-    fun flush() = save()
+    /** 探针完成等明确节点的主动落盘：仅在 dirty 时写，避免无谓 IO。 */
+    @Synchronized
+    fun flush() {
+        if (!dirty) return
+        save()
+    }
+
+    fun isDirty(): Boolean = dirty
 
     fun get(context: Context, key: String): String? {
         ensureLoaded(context)
@@ -70,6 +79,7 @@ object DexKitCache {
         ensureLoaded(context)
         if (cacheMap[key] != value) {
             cacheMap[key] = value
+            dirty = true
             save()
         }
     }
@@ -78,7 +88,10 @@ object DexKitCache {
     fun putNullable(context: Context, key: String, value: String?) {
         ensureLoaded(context)
         if (value == null) {
-            if (cacheMap.remove(key) != null) save()
+            if (cacheMap.remove(key) != null) {
+                dirty = true
+                save()
+            }
         } else {
             put(context, key, value)
         }
@@ -95,7 +108,10 @@ object DexKitCache {
         // 但如果此前已有缓存，必须清掉旧结果并落盘。
         if (list.isEmpty()) {
             ensureLoaded(context)
-            if (cacheMap.remove(key) != null) save()
+            if (cacheMap.remove(key) != null) {
+                dirty = true
+                save()
+            }
             return
         }
         put(context, key, list.joinToString(","))

@@ -40,7 +40,6 @@ import io.github.lovkem1.okk.core.hooks.RealNameTailHook
 import io.github.lovkem1.okk.core.hooks.RoundAvatarHook
 import io.github.lovkem1.okk.core.hooks.ThemeWallpaperHook
 import io.github.lovkem1.okk.core.hooks.VirtualLocationHook
-import io.github.lovkem1.okk.core.hooks.WeChatMapPickBridge
 import io.github.lovkem1.okk.core.startup.FeatureHookRegistry
 import io.github.lovkem1.okk.core.xposed.XposedBridge
 import java.util.concurrent.atomic.AtomicBoolean
@@ -194,9 +193,6 @@ object FeatureInstallGateway {
         }
         installIfOk("AutoDpi") {
             // DPI scaling is handled dynamically in Compose UI themes and settings
-        }
-        installIfOk("MapPickBridge") {
-            WeChatMapPickBridge.install(cl)
         }
         installIfOk("DownloadRedirect") {
             DownloadRedirectHook.install(ctx, cl, mp)

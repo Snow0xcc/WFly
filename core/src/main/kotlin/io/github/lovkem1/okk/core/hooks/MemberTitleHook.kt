@@ -82,6 +82,11 @@ object MemberTitleHook {
 
     fun onMessageBound(holder: Any, itemView: View, message: Any) {
         if (!isEnabled()) return
+        // 撤回提示不许命中头衔 Hook：先清掉复用行上的旧装饰与缓存绑定
+        if (RevokeNoticeDecoration.isRevokeNotice(message)) {
+            RevokeNoticeDecoration.clear(holder, itemView)
+            return
+        }
         val identity = MessageBindingIdentity.resolve(message) ?: run {
             skipOnce("identity null msg=${message.javaClass.name}")
             return
@@ -395,8 +400,19 @@ object MemberTitleHook {
         return false
     }
 
+    /** 撤回提示复用昵称 View 时清掉本功能留下的 tag（缓存状态不再带回新行）。 */
+    fun forget(tv: TextView) {
+        tv.setTag(TAG_ROLE, null)
+        tv.setTag(TAG_SENDER, null)
+    }
+
     private fun applyRoleBadge(tv: TextView, role: Int) {
         if (reentry.get() == true) return
+        // post 延迟任务可能在行已被撤回提示替换后才执行
+        if (RevokeNoticeDecoration.guardPost(tv)) {
+            forget(tv)
+            return
+        }
         // 更贴近微信风格的胶囊色：群主金、管理蓝、成员浅灰描边
         // 底色 / 文字色走配置（设置页用 12 色选择器改），未配置时用内置默认
         val spec = when (role) {

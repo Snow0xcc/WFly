@@ -37,25 +37,29 @@ data class WeChatVersion(
         patch = p.third
     }
 
-    /** 主适配区间：8.0.69 ～ 8.0.80（含国服 / Play） */
-    val inPrimaryRange: Boolean
-        get() = major == 8 && minor == 0 && patch in MIN_PATCH..MAX_PATCH
+    /** 主适配只认 8.0.79；版本信息无法确认（unknown/0）同样不算适配。 */
+    val isVersionConfirmed: Boolean
+        get() = versionName.isNotBlank() &&
+            !versionName.equals("unknown", ignoreCase = true) &&
+            versionCode > 0L
 
+    /** 主适配版本：微信 8.0.79（国服 / Play），版本无法确认时返回 false。 */
+    val inPrimaryRange: Boolean
+        get() = isVersionConfirmed && major == 8 && minor == 0 && patch == PRIMARY_PATCH
+
+    /** 设置页口径：只有「主适配微信 8.0.79」与「未适配」，不使用模糊状态。 */
     val supportLabel: String
-        get() = when {
-            inPrimaryRange -> "主适配"
-            patch in (MIN_PATCH - 2) until MIN_PATCH -> "可能可用（偏低）"
-            patch in (MAX_PATCH + 1)..(MAX_PATCH + 2) -> "可能可用（偏高）"
-            else -> "未验证"
-        }
+        get() = if (inPrimaryRange) "主适配微信 8.0.79" else "未适配"
 
     fun summary(): String =
         "$versionName ($versionCode) ${channel.name} · $supportLabel"
 
     companion object {
-        const val MIN_PATCH = 69
-        const val MAX_PATCH = 80
-        const val PRIMARY_RANGE_LABEL = "微信 8.0.69–8.0.80（国服 / Play）"
+        const val PRIMARY_PATCH = 79
+        const val MIN_PATCH = PRIMARY_PATCH
+        const val MAX_PATCH = PRIMARY_PATCH
+        const val PRIMARY_RANGE_LABEL = "微信 8.0.79（国服 / Play）"
+        const val NOT_ADAPTED_LABEL = "未适配"
 
         private const val TAG = "OKK-WxVer"
 

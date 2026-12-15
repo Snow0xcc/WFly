@@ -1,0 +1,141 @@
+package io.github.lovkem1.okk.core.hooks
+
+import android.content.ContentValues
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+
+/**
+ * 微信消息库入口的进程级共享缓存。
+ *
+ * 由 AntiRevokeHook 已有的 DexKit 探针（SEND_TIP_LOG 锚点，f9.Nb）注册一次，
+ * 撤后恢复与语音转发共用，不新增 DexKit 扫描 / 不重复反射解析。
+ */
+object MessageStorageBridge {
+    @Volatile private var storage: Any? = null
+
+    /** f9.Nb(com.tencent.mm.storage.e9, boolean) -> long：插入消息并 doNotify 刷新列表 */
+    @Volatile private var insertMethod: Method? = null
+
+    @Volatile private var messageClass: Class<*>? = null
+
+    /** 微信消息库（WCDB / SQLiteDatabase），由数据库探针注册一次 */
+    @Volatile private var dbInstance: Any? = null
+
+    fun registerDb(db: Any) {
+        if (dbInstance == null) dbInstance = db
+    }
+
+    fun register(storageInstance: Any, insert: Method, msgSample: Any? = null) {
+        if (storage == null) storage = storageInstance
+        if (insertMethod == null) insertMethod = insert.apply { isAccessible = true }
+        if (messageClass == null && msgSample != null) messageClass = msgSample.javaClass
+    }
+
+    fun ready(): Boolean = storage != null && insertMethod != null
+
+    /** 插入一条消息；f9.Nb 内部会 doNotify，聊天列表会重新 bind（气泡样式随之重新应用）。 */
+    fun insert(msgInfo: Any): Long? {
+        val st = storage ?: return null
+        val m = insertMethod ?: return null
+        return runCatching {
+            val result = when (m.parameterTypes.size) {
+                2 -> m.invoke(st, msgInfo, false)
+                3 -> m.invoke(st, msgInfo, false, false)
+                else -> m.invoke(st, msgInfo)
+            }
+            (result as? Number)?.toLong()
+        }.onFailure {
+            android.util.Log.w("OKK-MsgStorage", "insert fail: ${it.javaClass.simpleName}: ${it.message}")
+        }.getOrNull()
+    }
+
+    /** 构造空消息对象（e9(String talker)）；失败时回退无参构造。 */
+    fun newMessage(classLoader: ClassLoader, talker: String): Any? {
+        val clazz = messageClass ?: runCatching {
+            classLoader.loadClass("com.tencent.mm.storage.e9")
+        }.getOrNull() ?: return null
+        return runCatching {
+            val ctor = clazz.getConstructor(String::class.java)
+            ctor.newInstance(talker)
+        }.getOrElse {
+            runCatching { clazz.getConstructor().newInstance() }.getOrNull()
+        }
+    }
+
+    /** 直接把 ContentValues 插入 message 表（DB 兜底路径）。 */
+    fun insertValues(values: ContentValues): Long? {
+        val db = dbInstance ?: return null
+        return runCatching {
+            val m = db.javaClass.getMethod(
+                "insert",
+                String::class.java,
+                String::class.java,
+                ContentValues::class.java
+            )
+            (m.invoke(db, "message", null, values) as? Number)?.toLong()
+        }.onFailure {
+            android.util.Log.w("OKK-MsgStorage", "insertValues fail: ${it.message}")
+        }.getOrNull()
+    }
+
+    /** f9.Nb 不可用时手动触发消息列表刷新（Log5/s0.doNotify）。 */
+    fun notifyStorage() {
+        val st = storage ?: return
+        runCatching {
+            var c: Class<*>? = st.javaClass
+            while (c != null) {
+                c.declaredMethods.firstOrNull { it.name == "doNotify" && it.parameterTypes.isEmpty() }
+                    ?.let {
+                        it.isAccessible = true
+                        it.invoke(st)
+                        return
+                    }
+                c = c.superclass
+            }
+        }
+    }
+
+    fun setField(target: Any, name: String, value: Any?): Boolean {
+        val f: Field = findField(target.javaClass, name) ?: return false
+        return runCatching {
+            f.isAccessible = true
+            val coerced = coerce(f.type, value)
+            f.set(target, coerced)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun coerce(type: Class<*>, value: Any?): Any? {
+        if (value == null) return when (type) {
+            java.lang.Integer.TYPE -> 0
+            java.lang.Long.TYPE -> 0L
+            java.lang.Boolean.TYPE -> false
+            else -> null
+        }
+        if (type.isInstance(value)) return value
+        return when (type) {
+            java.lang.Integer.TYPE, java.lang.Integer::class.java -> (value as? Number)?.toInt()
+            java.lang.Long.TYPE, java.lang.Long::class.java -> (value as? Number)?.toLong()
+            java.lang.Boolean.TYPE, java.lang.Boolean::class.java -> value.toString().toBooleanStrictOrNull()
+            java.lang.String::class.java -> value.toString()
+            else -> null
+        }
+    }
+
+    fun getField(target: Any, name: String): Any? {
+        val f = findField(target.javaClass, name) ?: return null
+        return runCatching {
+            f.isAccessible = true
+            f.get(target)
+        }.getOrNull()
+    }
+
+    private fun findField(clazz: Class<*>, name: String): Field? {
+        var c: Class<*>? = clazz
+        while (c != null && c != Any::class.java) {
+            c.declaredFields.firstOrNull { it.name == name }?.let { return it }
+            c = c.superclass
+        }
+        return null
+    }
+}

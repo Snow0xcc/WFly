@@ -168,7 +168,7 @@ class MainActivity : AppCompatActivity() {
     private var utilityNav: UtilityNav = UtilityNav.Home
     private var searchQuery: String = ""
 
-    /** 虚拟定位详情页输入框引用（地图选点回填） */
+    /** 虚拟定位详情页输入框引用 */
     private var locationLatInput: EditText? = null
     private var locationLonInput: EditText? = null
 
@@ -229,32 +229,6 @@ class MainActivity : AppCompatActivity() {
         // 从「所有文件访问」设置页返回后，再同步一次公共配置
         if (::prefs.isInitialized) {
             syncRoundAvatarPublic()
-            // 微信内地图选点结果（公共文件）
-            consumeMapPickResultIfAny()
-        }
-    }
-
-    /** 读取微信进程写回的地图选点结果 */
-    private fun consumeMapPickResultIfAny() {
-        val pair = VirtualLocationConfig.readMapPickResult(consume = true) ?: return
-        val (lat, lon) = pair
-        val latStr = String.format(Locale.US, "%.6f", lat)
-        val lonStr = String.format(Locale.US, "%.6f", lon)
-        locationLatInput?.setText(latStr)
-        locationLonInput?.setText(lonStr)
-        prefs.edit()
-            .putBoolean(Keys.VIRTUAL_LOCATION, true)
-            .putString(Keys.VIRTUAL_LOCATION_LAT, latStr)
-            .putString(Keys.VIRTUAL_LOCATION_LON, lonStr)
-            .apply()
-        VirtualLocationConfig.writePublic(true, lat, lon, context = this, async = true)
-        makePrefsReadable()
-        toast("已选点 $latStr, $lonStr")
-        // 若当前在详情页，刷新展示
-        if (utilityNav is UtilityNav.FeatureDetail &&
-            (utilityNav as UtilityNav.FeatureDetail).featureKey == Keys.VIRTUAL_LOCATION
-        ) {
-            renderContent()
         }
     }
 
@@ -1374,8 +1348,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 虚拟定位（对齐 WAuxiliary）。
-     * UI：纬度/经度 +「选点」→ 调微信 [RedirectUI] 内置地图。
+     * 虚拟定位：设置页手动输入纬度 / 经度（格式、范围、有效性校验）。
      */
     private fun renderVirtualLocationDetail() {
         val defLat = VirtualLocationConfig.fmt(VirtualLocationConfig.FALLBACK_LATITUDE)
@@ -1398,44 +1371,10 @@ class MainActivity : AppCompatActivity() {
         locationLonInput = lonField.input
         card(latField.view, lonField.view)
 
-        // 对齐 WA：选点 + Tip（无城市推荐）
-        section("地图选点")
-        val pickRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            addView(
-                TextView(this@MainActivity).apply {
-                    text = "选点"
-                    textSize = 15f
-                    gravity = Gravity.CENTER
-                    setTextColor(Color.WHITE)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    background = rounded(accent, dp(12))
-                    setPadding(dp(12), dp(14), dp(12), dp(14))
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { launchWeChatMapPick() }
-                },
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
-            addView(
-                TextView(this@MainActivity).apply {
-                    text = "Tip: 开启功能后才可使用地图选点（调用微信内置地图）"
-                    textSize = 12f
-                    setTextColor(secondaryText)
-                    setPadding(0, dp(10), 0, 0)
-                }
-            )
-        }
-        card(pickRow)
-
         tipCard(
             title = "说明",
             body = "桌面无图标，从微信「我→设置→AChat」进入。\n" +
-                "选点：在微信内打开内置地图（RedirectUI）。\n" +
+                "手动输入纬度（-90~90）与经度（-180~180），非法值不会保存或生效。\n" +
                 "保存后强停微信再测发送位置/附近的人。"
         )
 
@@ -1458,10 +1397,10 @@ class MainActivity : AppCompatActivity() {
                 toast("已恢复默认")
             },
             onSave = {
-                val lat = latField.input.text.toString().toDoubleOrNull()
-                val lon = lonField.input.text.toString().toDoubleOrNull()
-                if (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0) {
-                    toast("经纬度无效")
+                val lat = VirtualLocationConfig.parseCoordinate(latField.input.text.toString(), true)
+                val lon = VirtualLocationConfig.parseCoordinate(lonField.input.text.toString(), false)
+                if (lat == null || lon == null || VirtualLocationConfig.validate(lat, lon) == null) {
+                    toast("经纬度格式或范围无效，未保存")
                     return@pageActionBar
                 }
                 val enabled = bool(Keys.VIRTUAL_LOCATION, false)
@@ -1481,44 +1420,6 @@ class MainActivity : AppCompatActivity() {
                 toast("已保存，请强停微信")
             }
         )
-    }
-
-    /**
-     * 选点：写公共请求 → 打开微信主界面 →
-     * 微信进程 [WeChatMapPickBridge] 拉起 RedirectUI → 结果写回公共文件。
-     */
-    private fun launchWeChatMapPick() {
-        if (!bool(Keys.VIRTUAL_LOCATION, false)) {
-            toast("请先开启虚拟定位")
-            return
-        }
-        // 先把当前开关坐标同步到公共配置
-        val lat = locationLatInput?.text?.toString()?.toDoubleOrNull()
-            ?: prefs.getString(Keys.VIRTUAL_LOCATION_LAT, null)?.toDoubleOrNull()
-            ?: VirtualLocationConfig.FALLBACK_LATITUDE
-        val lon = locationLonInput?.text?.toString()?.toDoubleOrNull()
-            ?: prefs.getString(Keys.VIRTUAL_LOCATION_LON, null)?.toDoubleOrNull()
-            ?: VirtualLocationConfig.FALLBACK_LONGITUDE
-        VirtualLocationConfig.writePublic(true, lat, lon, context = this, async = false)
-        VirtualLocationConfig.requestMapPick()
-
-        // 打开微信，让桥接在 onResume 时拉起地图
-        val launched = runCatching {
-            val launch = packageManager.getLaunchIntentForPackage("com.tencent.mm")
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(launch)
-                true
-            } else {
-                false
-            }
-        }.getOrDefault(false)
-
-        if (launched) {
-            toast("已请求选点，请在微信地图中选择位置")
-        } else {
-            toast("无法打开微信，请手动打开微信后再试")
-        }
     }
 
     /**

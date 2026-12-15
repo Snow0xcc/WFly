@@ -12,11 +12,11 @@ object FeatureProbeCatalog {
     /** 与 [all] 顺序一致的展示名（进度条 1/N 用） */
     val titles: List<String> = listOf(
         "设置入口", "加号菜单入口", "隐藏首页分隔线", "折叠顶栏", "底栏图标", "悬浮底栏",
-        "圆角头像", "首页头像入口", "悬浮快捷入口", "主题壁纸", "防撤回", "聊天增强",
+        "圆角头像", "悬浮快捷入口", "主题壁纸", "防撤回", "聊天增强",
         "禁止输入状态", "删除清引用", "修改消息", "输入统计", "朋友圈防删", "朋友圈评论防撤回",
         "朋友圈广告", "视频不自动播放", "资料页 ID", "实名尾字", "群员头衔", "禁用热更新",
         "虚拟定位", "PC 自动登录", "系统相机", "通话无限制", "聊天工具栏", "会话列表卡片",
-        "密友功能", "地图选点", "下载重定向", "会话分组", "左滑删除存记录",
+        "密友功能", "下载重定向", "会话分组", "左滑删除存记录",
         "视频号下载", "Java脚本"
     )
 
@@ -293,13 +293,6 @@ object FeatureProbeCatalog {
                 ctx.classExists(WeChatClassNames.LAUNCHER_UI)
             ) OK("存储 / 密友过滤")
             else OK("密友（通用路径）")
-        },
-        p("MapPickBridge", "地图选点") { ctx ->
-            if (ctx.methodByStrings("MicroMsg.LauncherUI") ||
-                ctx.classExists(WeChatClassNames.LAUNCHER_UI) ||
-                ctx.classByStrings("MicroMsg.LauncherUI")
-            ) OK("主界面 + 选点桥接")
-            else OK("选点桥接")
         },
         p("DownloadRedirect", "下载重定向") { ctx ->
             // 锚点基于 WeKit 逆向（cn76 已验证：AppMsgLogic 日志串 + vfs 特征串均命中）

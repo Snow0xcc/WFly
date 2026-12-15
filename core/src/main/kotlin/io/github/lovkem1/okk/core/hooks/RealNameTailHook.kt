@@ -103,6 +103,11 @@ object RealNameTailHook {
      */
     fun onMessageBound(holder: Any, itemView: View, message: Any) {
         if (!isEnabled()) return
+        // 系统撤回提示：清旧装饰与绑定缓存，不再追加实名尾字
+        if (RevokeNoticeDecoration.isRevokeNotice(message)) {
+            RevokeNoticeDecoration.clear(holder, itemView)
+            return
+        }
         val identity = MessageBindingIdentity.resolve(message) ?: run {
             if (firstSkipLogged.compareAndSet(false, true)) {
                 xlog("skip: identity null msg=${message.javaClass.name}")
@@ -176,8 +181,19 @@ object RealNameTailHook {
 
     // ── 群聊昵称绘制（对齐 DisplayGroupMemberRealName）────────────────────
 
+    /** 撤回提示复用昵称 View 时从绑定缓存里摘除，避免 CGI 回调把尾字带回提示行。 */
+    fun forget(tv: TextView) {
+        tv.setTag(TAG_SENDER, null)
+        tv.setTag(TAG_BIND_RETRY, null)
+        boundNicknames.values.forEach { it.removeAll { ref -> ref.get() === tv } }
+    }
+
     private fun applyAnnotation(textView: TextView, sender: String, maskedName: String) {
         if (reentry.get() == true) return
+        if (RevokeNoticeDecoration.guardPost(textView)) {
+            forget(textView)
+            return
+        }
         if (textView.getTag(TAG_SENDER) != sender) return
         val existing = textView.text ?: return
         if (existing.isEmpty()) return

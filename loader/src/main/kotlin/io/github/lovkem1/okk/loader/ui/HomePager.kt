@@ -306,7 +306,11 @@ private fun SystemInfoCard() {
     val okkVerCode = modVer.second
     val wxVer = remember {
         runCatching { io.github.lovkem1.okk.core.compat.WeChatVersion.resolve(context)?.summary() }.getOrNull()
-            ?: "未检测"
+            ?: "未适配"
+    }
+    val adaptLabel = remember {
+        runCatching { io.github.lovkem1.okk.core.compat.WeChatVersion.resolve(context)?.supportLabel }
+            .getOrNull() ?: "未适配"
     }
     // 读取 wxid（如有）
     val wxid = remember {
@@ -330,6 +334,12 @@ private fun SystemInfoCard() {
                 icon = { Icon(MaterialSymbols.Outlined.Smartphone, null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) },
                 title = "微信版本",
                 content = wxVer,
+                showDivider = true,
+            )
+            InfoRow(
+                icon = { Icon(MaterialSymbols.Outlined.Build_circle, null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) },
+                title = "适配状态（主适配微信 8.0.79）",
+                content = adaptLabel,
                 showDivider = true,
             )
             InfoRow(
