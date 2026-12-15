@@ -54,6 +54,7 @@ object FeatureCatalog {
         FeatureDescriptor("quote_delete_clear", "删除键清引用", "输入框为空时按删除键取消引用", FeatureCategory.Chat, defaultOn = false),
         FeatureDescriptor("swipe_delete_keep", "左滑删除存记录", "会话列表左滑删除仅在列表移除，保留聊天记录", FeatureCategory.Chat, defaultOn = false),
         FeatureDescriptor("edit_message", "长按修改消息", "仅修改本地显示文本，对方不可见", FeatureCategory.Chat, defaultOn = true),
+        FeatureDescriptor("forward_enhance", "转发增强", "长按任意消息转发，支持语音与收藏语音等全类型，走微信原生转发", FeatureCategory.Chat, defaultOn = false),
         FeatureDescriptor("member_title", "群员头衔", "群昵称旁显示群主/管理员/成员徽章，可自定义文案与配色", FeatureCategory.Chat, defaultOn = false, hasConfig = true),
         FeatureDescriptor("real_name_tail", "实名信息", "群聊/个人聊天界面补充显示实名", FeatureCategory.Chat, defaultOn = false),
         FeatureDescriptor("detail_enabled", "消息底部时间", "消息旁显示精细发送时间", FeatureCategory.Chat, defaultOn = false, hasConfig = true),

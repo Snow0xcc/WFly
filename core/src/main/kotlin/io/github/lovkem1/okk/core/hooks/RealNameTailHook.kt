@@ -326,6 +326,9 @@ object RealNameTailHook {
             onResult(FetchResult.Failure("scene not resolved"))
             return
         }
+        // 与 enqueueFetch 用同一个去重键；超时/异常时必须移除同一个 key，
+        // 否则 queryKey 永久占坑、后续 bind 全被 return，实名再也不会查询。
+        val queryKey = "$sender|${room.orEmpty()}"
         runCatching {
             val scene = when (ctor.parameterTypes.size) {
                 2 -> ctor.newInstance(sender, room.orEmpty())
@@ -365,13 +368,13 @@ object RealNameTailHook {
             mainHandler.postDelayed({
                 if (pendingCallbacks.remove(scene) != null) {
                     sceneMeta.remove(scene)
-                    pendingOrQueried.remove(sender)
+                    pendingOrQueried.remove(queryKey)
                     xlog("timeout $sender")
                     onResult(FetchResult.Failure("timeout"))
                 }
             }, 15_000L)
         }.onFailure {
-            pendingOrQueried.remove(sender)
+            pendingOrQueried.remove(queryKey)
             onResult(FetchResult.Failure(it.message ?: "send err"))
         }
     }
@@ -383,7 +386,7 @@ object RealNameTailHook {
         // 可能被 hook 多次（I + onGYNetEnd），第二次无 meta 则忽略
         if (pair == null && cb == null) return
         val sender = pair?.first
-        val name = extractMaskedRealName(scene)
+        val name = runCatching { extractMaskedRealName(scene) }.getOrNull()
         val result = when {
             !name.isNullOrBlank() -> FetchResult.Found(name.trim())
             else -> FetchResult.NoRealName
@@ -392,6 +395,13 @@ object RealNameTailHook {
             (readField(scene, "r") ?: readField(scene, "f150798r"))?.javaClass?.name
         }.getOrNull()
         xlog("cgi cb sender=$sender name=$name result=${result.javaClass.simpleName} resp=$respCls")
+        if (name.isNullOrBlank()) {
+            // 诊断：把响应对象（nd5.mz 等）的字段原样打出来，便于确认 ret_code/ret_msg 与实名所在字段
+            runCatching {
+                val respObj = readField(scene, "r") ?: readField(scene, "f150798r")
+                xlog("resp dump: ${dumpFields(respObj)}")
+            }.onFailure { xlog("resp dump fail: ${it.message}") }
+        }
         if (result is FetchResult.Found && sender != null) {
             realNames[sender] = result.name
             saveCache()
@@ -433,6 +443,34 @@ object RealNameTailHook {
             }
         }
         pickBestString(scene)?.let { return it }
+        // 微信升级后 r/f150798r/f231704f 等混淆名可能整体变化，上面按名字取全落空。
+        // 有界深度、只钻 com.tencent.mm 的 model 对象，兜底找掩码实名串。
+        deepFindMasked(scene, 0)?.let { return it }
+        return null
+    }
+
+    /** 有界递归扫 model 对象里的掩码实名串；只进微信 model 包，避免碰 framework 对象。 */
+    private fun deepFindMasked(obj: Any, depth: Int): String? {
+        if (depth > 3) return null
+        var c: Class<*>? = obj.javaClass
+        while (c != null && c != Any::class.java) {
+            for (f in c.declaredFields) {
+                val type = f.type
+                if (type.isPrimitive || type == String::class.java) continue
+                val child = runCatching {
+                    f.isAccessible = true
+                    f.get(obj)
+                }.getOrNull() ?: continue
+                if (child === obj) continue
+                if (!child.javaClass.name.startsWith("com.tencent.mm")) continue
+                // 深层兜底只认带 * 的掩码串，避免把短昵称误当实名
+                runCatching { pickBestString(child) }.getOrNull()
+                    ?.takeIf { it.contains("*") || it.contains("＊") }
+                    ?.let { return it }
+                runCatching { deepFindMasked(child, depth + 1) }.getOrNull()?.let { return it }
+            }
+            c = c.superclass
+        }
         return null
     }
 
@@ -459,13 +497,50 @@ object RealNameTailHook {
         while (c != null && c != Any::class.java) {
             for (f in c.declaredFields) {
                 if (f.type != String::class.java) continue
-                f.isAccessible = true
-                val s = (f.get(obj) as? String)?.trim().orEmpty()
+                val s = runCatching {
+                    f.isAccessible = true
+                    (f.get(obj) as? String)?.trim().orEmpty()
+                }.getOrDefault("")
                 if (looksMasked(s)) all += s
             }
             c = c.superclass
         }
         return all.firstOrNull { it.contains("*") || it.contains("＊") } ?: all.firstOrNull()
+    }
+
+    /** 调试用：递归打印响应对象（含嵌套 protobuf 子消息）的非空字段 */
+    private fun dumpFields(obj: Any?, depth: Int = 0): String {
+        if (obj == null) return "null"
+        if (depth > 3) return "{...}"
+        val sb = StringBuilder(obj.javaClass.name).append(" { ")
+        runCatching {
+            var c: Class<*>? = obj.javaClass
+            var level = 0
+            while (c != null && c != Any::class.java && level < 5) {
+                for (f in c.declaredFields) {
+                    if (Modifier.isStatic(f.modifiers)) continue
+                    runCatching {
+                        val t = f.type
+                        f.isAccessible = true
+                        if (t.isPrimitive || t == String::class.java) {
+                            val v = f.get(obj)
+                            if (v != null && v.toString().isNotEmpty()) {
+                                sb.append(f.name).append('=')
+                                    .append(v.toString().take(60)).append(", ")
+                            }
+                        } else if (!t.isArray && !t.name.startsWith("java.") && !t.name.startsWith("android.")) {
+                            val child = f.get(obj) ?: return@runCatching
+                            if (child !== obj) {
+                                sb.append(f.name).append('=').append(dumpFields(child, depth + 1)).append(", ")
+                            }
+                        }
+                    }
+                }
+                c = c.superclass
+                level++
+            }
+        }
+        return sb.append("}").toString()
     }
 
     private fun readField(obj: Any, name: String): Any? = runCatching {
@@ -592,7 +667,21 @@ object RealNameTailHook {
         t == Int::class.javaPrimitiveType || t == Int::class.javaObjectType
 
     private fun resolveNetworkQueue(classLoader: ClassLoader) {
-        // 当前微信：rk0.k1.n → 队列，doScene 双参 h(scene, int)
+        // 当前微信 8.0.79：l41.h9.e() → com.tencent.mm.modelbase.s1（NetSceneQueue 实现），
+        // 调度方法 h(scene, int)/g(scene)。旧版 rk0.k1 已不存在，仍保留作老版本候选。
+        runCatching {
+            val kernel = classLoader.loadClass("l41.h9")
+            val queue = kernel.declaredMethods.firstOrNull {
+                Modifier.isStatic(it.modifiers) && it.name == "e" && it.parameterTypes.isEmpty()
+            }?.apply { isAccessible = true }?.invoke(null) ?: return@runCatching
+            val method = findDoScene(queue.javaClass) ?: return@runCatching
+            netSceneQueue = queue
+            doSceneMethod = method
+            xlog("net queue=${queue.javaClass.name}#${method.name}")
+            return
+        }.onFailure { xlog("l41.h9 queue: ${it.message}") }
+
+        // 历史版本：rk0.k1.n → 队列，doScene 双参 h(scene, int)
         runCatching {
             val kernel = classLoader.loadClass("rk0.k1")
             kernel.declaredMethods.firstOrNull {

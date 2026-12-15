@@ -210,6 +210,7 @@ object PublicConfigStore {
         "member_title_admin" to "管理员",
         "member_title_member" to "成员",
         "edit_message" to "true",
+        "forward_enhance" to "false",
         "hide_home_divider" to "false",
         "conv_card_enabled" to "false",
         "conv_card_inset_dp" to "10",

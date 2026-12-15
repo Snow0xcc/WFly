@@ -199,9 +199,12 @@ object SwipeDeleteKeepHook {
                     val view = param.result as? View ?: return
                     val position = param.args.getOrNull(0) as? Int ?: 0
                     rowViews[view] = true
+                    // 复用行先复位：若 conversation 取不到而提前 return，也不能让上一次的
+                    // pinned=true 残留，否则未置顶项会被染成置顶灰。
+                    view.setTag(VIEW_TAG_PINNED, false)
                     val conversation = getAdapterItem(param.thisObject, position) ?: return
 
-                    val isPinned = isPinnedConversation(conversation)
+                    val isPinned = runCatching { isPinnedConversation(conversation) }.getOrDefault(false)
                     view.setTag(VIEW_TAG_PINNED, isPinned)
 
                     val talker = readUsernameField(conversation)
@@ -293,15 +296,15 @@ object SwipeDeleteKeepHook {
     /**
      * 判断是否置顶会话（完全对齐 release 稳定版 q92.f）
      */
-    fun isPinnedConversation(conversation: Any): Boolean {
+    fun isPinnedConversation(conversation: Any): Boolean = isPinnedConversation(conversation, 0)
+
+    private fun isPinnedConversation(conversation: Any, depth: Int): Boolean {
+        if (depth > 2) return false
         val clazz = conversation.javaClass
         val cached = classPinnedFieldMap[clazz]
         if (cached != null) {
             val flag = runCatching { (cached.get(conversation) as? Number)?.toLong() }.getOrNull()
-            if (flag != null) {
-                val isPinned = (flag > 0L) && ((flag and 0x4000000000000000L != 0L) || (flag and -0x1000000000000000L != 0L))
-                return isPinned
-            }
+            if (flag != null) return isPinnedFlag(flag)
         }
 
         var cursor: Class<*>? = clazz
@@ -309,11 +312,11 @@ object SwipeDeleteKeepHook {
             for (f in cursor.declaredFields) {
                 val name = f.name
                 if (name == "field_flag" || name == "flag") {
-                    f.isAccessible = true
+                    if (!runCatching { f.isAccessible = true }.isSuccess) continue
                     val flag = runCatching { (f.get(conversation) as? Number)?.toLong() }.getOrNull()
                     if (flag != null) {
                         classPinnedFieldMap[clazz] = f
-                        val isPinned = (flag > 0L) && ((flag and 0x4000000000000000L != 0L) || (flag and -0x1000000000000000L != 0L))
+                        val isPinned = isPinnedFlag(flag)
                         xlog("isPinnedConversation clazz=${clazz.simpleName} field=${f.name} flag=$flag -> pinned=$isPinned")
                         return isPinned
                     }
@@ -322,21 +325,25 @@ object SwipeDeleteKeepHook {
             cursor = cursor.superclass
         }
 
-        // 兜底支持 wrapped 对象
+        // 兜底支持 wrapped 对象：只认「类型」确实是会话的字段，且限制递归深度。
+        // 旧版用字段名 contains("conv") 兜底，会把任意带 flag 的内部对象当成会话，
+        // 误判为置顶后所有行都被染成灰色（新版微信改类名后尤其容易触发）。
         for (f in clazz.declaredFields) {
-            if (f.type.name.contains("rconversation", ignoreCase = true) ||
-                f.type.name.contains("conversation", ignoreCase = true) ||
-                f.name.contains("conv", ignoreCase = true)
-            ) {
-                f.isAccessible = true
-                val inner = runCatching { f.get(conversation) }.getOrNull()
-                if (inner != null && inner !== conversation) {
-                    if (isPinnedConversation(inner)) return true
-                }
+            val typeName = f.type.name
+            if (!typeName.contains("rconversation", ignoreCase = true) &&
+                !typeName.contains("conversation", ignoreCase = true)
+            ) continue
+            if (!runCatching { f.isAccessible = true }.isSuccess) continue
+            val inner = runCatching { f.get(conversation) }.getOrNull()
+            if (inner != null && inner !== conversation && isPinnedConversation(inner, depth + 1)) {
+                return true
             }
         }
         return false
     }
+
+    private fun isPinnedFlag(flag: Long): Boolean =
+        flag > 0L && ((flag and 0x4000000000000000L) != 0L || (flag and -0x1000000000000000L) != 0L)
 
     private class SwipeState(
         val touchSlop: Int,

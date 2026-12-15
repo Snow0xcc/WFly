@@ -893,15 +893,33 @@ object ChatEnhanceHook {
         options: MessageDetailOptions
     ) {
         if (text.isBlank()) return
-        val anchor = findTimeAnchor(bubble) ?: return
-        placeTimeBelowInLinear(
-            parent = anchor.parent,
-            anchorChild = anchor.child,
-            text = text,
-            msgId = msgId,
-            isSend = isSend,
-            options = options
-        )
+        val anchor = findTimeAnchor(bubble)
+        if (anchor != null) {
+            placeTimeBelowInLinear(
+                parent = anchor.parent,
+                anchorChildRaw = anchor.child,
+                text = text,
+                msgId = msgId,
+                isSend = isSend,
+                options = options
+            )
+            return
+        }
+        // 语音/通话气泡是 AnimImageView 的内层容器，往上不一定有竖向 LinearLayout
+        // 锚点：旧逻辑 findTimeAnchor 为 null 就直接 return，语音消息永远不显示时间。
+        // 这里退到媒体/表情定位（RelativeLayout BELOW、Frame 升父级等），再不行
+        // 把时间挂到最近的可承载父容器，确保 type=34 语音也能显示自定义时间。
+        if (addOrUpdateCustomTimeBelowMedia(bubble, text, msgId, isSend, options)) return
+        var parent: Any? = bubble.parent
+        var depth = 0
+        while (parent is ViewGroup && depth < 6) {
+            if (parent is LinearLayout || parent is android.widget.RelativeLayout || parent is FrameLayout) {
+                addOrUpdateTimeInParent(parent, text, msgId, isSend, options)
+                return
+            }
+            parent = parent.parent
+            depth++
+        }
     }
 
     /**
@@ -914,21 +932,21 @@ object ChatEnhanceHook {
         msgId: Long,
         isSend: Boolean,
         options: MessageDetailOptions
-    ) {
-        if (text.isBlank()) return
+    ): Boolean {
+        if (text.isBlank()) return false
         val linearAnchor = findTimeAnchor(mediaView)
         if (linearAnchor != null) {
             placeTimeBelowInLinear(
                 parent = linearAnchor.parent,
-                anchorChild = linearAnchor.child,
+                anchorChildRaw = linearAnchor.child,
                 text = text,
                 msgId = msgId,
                 isSend = isSend,
                 options = options
             )
-            return
+            return true
         }
-        val target = findEmojiTimeTarget(mediaView) ?: return
+        val target = findEmojiTimeTarget(mediaView) ?: return false
         when (target) {
             is LinearLayout -> {
                 if (MessageTimeLayoutPolicy.canHostTime(target.orientation)) {
@@ -959,18 +977,20 @@ object ChatEnhanceHook {
             }
             else -> addOrUpdateTimeInParent(target, text, msgId, isSend, options)
         }
+        return true
     }
 
     /** 竖向 LinearLayout：保证时间始终在锚点 child 之后（修复表情复用后跑到上方） */
     private fun placeTimeBelowInLinear(
         parent: LinearLayout,
-        anchorChild: View,
+        anchorChildRaw: View,
         text: String,
         msgId: Long,
         isSend: Boolean,
         options: MessageDetailOptions
     ) {
         val context = parent.context
+        val anchorChild = directChildUnder(parent, anchorChildRaw)
         val anchorIndex = parent.indexOfChild(anchorChild)
         if (anchorIndex < 0) {
             addOrUpdateTimeInParent(parent, text, msgId, isSend, options)
@@ -1151,11 +1171,16 @@ object ChatEnhanceHook {
         options: MessageDetailOptions
     ) {
         if (text.isBlank()) return
+        // RelativeLayout 的 BELOW/ABOVE 规则只对「直接子节点」生效。
+        // 8.0.79 语音行（kh RelativeLayout）里，气泡定位到的是 FrameLayout(2131366117)，
+        // 它外层还有两层 FrameLayout，直接拿它当 anchor 会让 BELOW 规则失效 → 时间位置错乱。
+        // 这里沿父链上溯到 parent 的直接子节点再作为锚点。
+        val anchor = directChildUnder(parent, anchorView)
         // 表情节点常无 id，需要先分配，否则 BELOW 规则无效 → 时间叠到上方
-        var anchorId = anchorView.id
+        var anchorId = anchor.id
         if (anchorId == View.NO_ID) {
             anchorId = View.generateViewId()
-            anchorView.id = anchorId
+            anchor.id = anchorId
         }
         val context = parent.context
         fun applyBelowParams(view: TextView) {
@@ -1192,6 +1217,20 @@ object ChatEnhanceHook {
         timeView.layoutParams = params
         applyBelowParams(timeView)
         parent.addView(timeView)
+    }
+
+    /** 沿父链上溯，返回 view 在 parent 之下的那一层直接子节点；找不到则原样返回 view。 */
+    private fun directChildUnder(parent: ViewGroup, view: View): View {
+        var cur: View = view
+        var depth = 0
+        while (depth < 12) {
+            val p = cur.parent
+            if (p === parent) return cur
+            if (p !is View) break
+            cur = p
+            depth++
+        }
+        return view
     }
 
     private fun findEmojiTimeTarget(emojiView: View): ViewGroup? {
@@ -1987,7 +2026,16 @@ object ChatEnhanceHook {
                 break
             }
         }
-        if (innerLayout == null) return
+        if (innerLayout == null) {
+            // 语音/通话有时既找不到气泡锚点、也没有 >=2 子 View 的内层容器，
+            // 旧逻辑直接 return 导致语音不显示时间；兜底挂到行容器。
+            if (BubbleDrawablePolicy.isVoiceOrCallType(messageType) ||
+                BubbleDrawablePolicy.isVoiceOrCallType(messageType and 0xFFFF)
+            ) {
+                addOrUpdateTimeInParent(itemView, text, msgId, isSend, options)
+            }
+            return
+        }
         if (innerLayout is LinearLayout && innerLayout.orientation == LinearLayout.VERTICAL) {
             val contentView = findContentChild(innerLayout, itemView)
             if (contentView != null) {

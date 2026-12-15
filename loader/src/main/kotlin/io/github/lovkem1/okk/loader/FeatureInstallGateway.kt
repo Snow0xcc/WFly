@@ -22,6 +22,7 @@ import io.github.lovkem1.okk.core.hooks.ConversationListStyleHook
 import io.github.lovkem1.okk.core.hooks.DisableHotUpdateHook
 import io.github.lovkem1.okk.core.hooks.DownloadRedirectHook
 import io.github.lovkem1.okk.core.hooks.EditMessageHook
+import io.github.lovkem1.okk.core.hooks.ForwardEnhanceHook
 import io.github.lovkem1.okk.core.hooks.FoldBannerPinHook
 import io.github.lovkem1.okk.core.hooks.HideHomeDividerHook
 import io.github.lovkem1.okk.core.hooks.FloatingQuickEntryHook
@@ -145,6 +146,9 @@ object FeatureInstallGateway {
         }
         installIfOk("EditMessage") {
             EditMessageHook.install(ctx, cl, mp)
+        }
+        installLenient("ForwardEnhance", "转发增强依赖 DexKit 定位菜单，探针误判时仍安装，失败由隔离器兜底") {
+            ForwardEnhanceHook.install(ctx, cl, mp)
         }
         installIfOk("InputStats") {
             InputStatsHook.install(ctx, cl)

@@ -149,32 +149,43 @@ object ConversationListStyleHook {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val view = param.result as? View ?: return
                     val pos = param.args.getOrNull(0) as? Int ?: 0
+                    // 新版微信会把 getItem 移到父类/重新混淆：逐层向上找，别只看 javaClass.methods。
+                    // 取不到时按「未置顶」处理，并在 onAdapterGetView 里强制复位 tag，
+                    // 否则 ListView 复用行会残留上一次绑定的 pinned=true，未置顶项就被染成置顶灰。
                     val item = runCatching {
-                        val getItemMethod = param.thisObject.javaClass.methods.firstOrNull { it.name == "getItem" && it.parameterCount == 1 }
-                            ?: param.thisObject.javaClass.getDeclaredMethod("getItem", Int::class.javaPrimitiveType)
+                        var c: Class<*>? = param.thisObject.javaClass
+                        var getItemMethod: Method? = null
+                        while (c != null && c != Any::class.java) {
+                            getItemMethod = c.declaredMethods.firstOrNull {
+                                it.name == "getItem" && it.parameterCount == 1
+                            }
+                            if (getItemMethod != null) break
+                            c = c.superclass
+                        }
                         getItemMethod?.isAccessible = true
                         getItemMethod?.invoke(param.thisObject, pos)
                     }.getOrNull()
 
-                    val isPinned = if (item != null) SwipeDeleteKeepHook.isPinnedConversation(item) else false
-                    onAdapterGetView(view, item)
+                    val isPinned = runCatching {
+                        item != null && SwipeDeleteKeepHook.isPinnedConversation(item)
+                    }.getOrDefault(false)
+                    onAdapterGetView(view, isPinned)
                 }
             })
             xlog("hooked adapter getView: ${adapterClazz.name}")
         }
     }
 
-    private fun onAdapterGetView(view: View, conversationItem: Any?) {
+    private fun onAdapterGetView(view: View, isPinned: Boolean) {
         val context = view.context ?: return
         val activityName = getActivityName(context)
         if (isIgnoredActivity(activityName)) return
 
         val parent = view.parent as? ListView
         if (parent == null || isConversationListView(parent)) {
-            if (conversationItem != null) {
-                val isPinned = SwipeDeleteKeepHook.isPinnedConversation(conversationItem)
-                view.setTag(SwipeDeleteKeepHook.VIEW_TAG_PINNED, isPinned)
-            }
+            // 每次 bind 都写入（含 false），杜绝复用行残留上一次的 pinned 状态：
+            // 残留 true 会让未置顶项走 #E6E8ED/#38383E 分支显示为灰色。
+            view.setTag(SwipeDeleteKeepHook.VIEW_TAG_PINNED, isPinned)
             val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             styleConversationRow(view, isEnabled(), night, context.resources.displayMetrics.density)
         }

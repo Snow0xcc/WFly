@@ -60,22 +60,85 @@ internal object MessageBindingIdentity {
     fun resolve(message: Any): Identity? = guarded("resolve") { resolveInternal(message) }
 
     private fun resolveInternal(message: Any): Identity? {
-        val room = readString(message, "getTalker", "field_talker", "talker")?.trim()
+        val room = resolveTalker(message)?.trim()
         if (room.isNullOrEmpty()) {
             dumpShape(message.javaClass, "no talker")
             return null
         }
         if (!isChatroom(room)) {
+            // 私聊：保持原样，不做任何结构兜底，返回 isGroup=false 让实名 Hook 直接跳过。
             return room.takeIf(::isUserId)?.let { Identity(room, room, false) }
         }
         val sender = senderFromMessage(message)
             ?: senderFromContent(readString(message, "getContent", "field_content", "content"))
+            ?: findSenderByShape(message)
             ?: run {
                 dumpShape(message.javaClass, "no sender room=${room.takeLast(12)}")
                 return null
             }
         if (isChatroom(sender)) return null
         return Identity(room, sender, true)
+    }
+
+    /**
+     * 取会话 talker。旧版只认 getTalker/field_talker/talker 三个名字，微信升级
+     * （混淆类名 og5→gg5）后字段名会被重新混淆，反射必然落空 → identity=null →
+     * 群聊实名/头衔整套功能被跳过。这里增加候选名 + 结构兜底。
+     * 兜底只接受 @chatroom / @im.chatroom 形态，避免把私聊 wxid 误判成群聊。
+     */
+    private fun resolveTalker(message: Any): String? {
+        readString(
+            message,
+            "getTalker", "field_talker", "talker",
+            "getTalkerUserName", "field_talkerUserName", "talkerUserName",
+            "getChatroomName", "field_chatroomName"
+        )?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+
+        var cursor: Class<*>? = message.javaClass
+        while (cursor != null && cursor != Any::class.java) {
+            for (f in cursor.declaredFields) {
+                if (f.type != String::class.java) continue
+                val v = runCatching {
+                    f.isAccessible = true
+                    f.get(message) as? String
+                }.getOrNull()?.trim().orEmpty()
+                if (v.isNotEmpty() && isChatroom(v)) return v
+            }
+            cursor = cursor.superclass
+        }
+        cursor = message.javaClass
+        while (cursor != null && cursor != Any::class.java) {
+            for (m in cursor.declaredMethods) {
+                if (m.parameterTypes.isNotEmpty() || m.returnType != String::class.java) continue
+                val v = runCatching {
+                    m.isAccessible = true
+                    m.invoke(message) as? String
+                }.getOrNull()?.trim().orEmpty()
+                if (v.isNotEmpty() && isChatroom(v)) return v
+            }
+            cursor = cursor.superclass
+        }
+        return null
+    }
+
+    /**
+     * 发送者兜底：仅群聊路径调用。扫描 String 成员找 wxid_/userId 形态的值，
+     * 排除 talker 自身（@chatroom）。所有反射访问 runCatching 兜底。
+     */
+    private fun findSenderByShape(message: Any): String? {
+        var cursor: Class<*>? = message.javaClass
+        while (cursor != null && cursor != Any::class.java) {
+            for (f in cursor.declaredFields) {
+                if (f.type != String::class.java) continue
+                val v = runCatching {
+                    f.isAccessible = true
+                    f.get(message) as? String
+                }.getOrNull()?.trim()
+                if (!v.isNullOrEmpty() && isUserId(v) && !isChatroom(v)) return v
+            }
+            cursor = cursor.superclass
+        }
+        return null
     }
 
     /** 首次解析失败时把消息类的 String 字段 / 零参 String 方法名打出来，省去一轮瞎猜。 */
@@ -179,7 +242,10 @@ internal object MessageBindingIdentity {
             allMethods(clazz).firstOrNull {
                 it.parameterTypes.isEmpty() &&
                     it.returnType == String::class.java &&
-                    it.name in setOf("R1", "P1", "o0", "x0", "j0", "getSender", "getSendTalker")
+                    it.name in setOf(
+                        "R1", "P1", "o0", "x0", "j0", "getSender", "getSendTalker",
+                        "getFromUsername", "getFromUser", "getSenderUsername"
+                    )
             }?.apply { isAccessible = true }
         }
         val byMethod = runCatching { method?.invoke(message) as? String }.getOrNull()

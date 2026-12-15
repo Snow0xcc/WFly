@@ -101,8 +101,24 @@ internal object BubbleDrawablePolicy {
 
     fun normalizedMessageType(messageType: Int): Int {
         if (messageType == APP_MESSAGE_TYPE) return APP_MESSAGE_TYPE
+        // 部分会话（典型：文件传输助手 filehelper）的消息 type 会附带高位标志，
+        // 如 0x41000031（appmsg）、高位带标志的 1/34。旧实现只把「低 16 位 == 49」
+        // 归一化成 49，其余一律原样返回，导致带高位的文本/语音在这里仍是
+        // 16777217 之类的大数，supportsCustomBubble 直接判 false → 气泡皮肤不生效。
+        // 注意：1000052/1000053 这类通话 type 本身就大于 0xFFFF，不能被截断，
+        // 因此先放行已知完整类型，再按低 16 位归一化文本/语音/appmsg。
+        if (messageType == TEXT_MESSAGE_TYPE ||
+            messageType == VOICE_MESSAGE_TYPE ||
+            messageType == VOICE_CALL_MESSAGE_TYPE ||
+            messageType == VOICE_CALL_MESSAGE_TYPE_NEW ||
+            messageType == VIDEO_CALL_MESSAGE_TYPE
+        ) return messageType
         val lowBits = messageType and 0xFFFF
-        return if (lowBits == APP_MESSAGE_TYPE) APP_MESSAGE_TYPE else messageType
+        return when (lowBits) {
+            APP_MESSAGE_TYPE -> APP_MESSAGE_TYPE
+            TEXT_MESSAGE_TYPE, VOICE_MESSAGE_TYPE, VOICE_CALL_MESSAGE_TYPE -> lowBits
+            else -> messageType
+        }
     }
 
     fun isAppMessageType(messageType: Int): Boolean {

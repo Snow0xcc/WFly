@@ -16,8 +16,8 @@ import android.os.Build
  * 兜底值随发版同步修改即可，正常路径不会走到。
  */
 object ModuleVersion {
-    private const val FALLBACK_NAME = "1.2.81"
-    private const val FALLBACK_CODE = 37L
+    private const val FALLBACK_NAME = "1.2.87"
+    private const val FALLBACK_CODE = 43L
 
     @Volatile private var cachedName: String? = null
     @Volatile private var cachedCode: Long? = null
