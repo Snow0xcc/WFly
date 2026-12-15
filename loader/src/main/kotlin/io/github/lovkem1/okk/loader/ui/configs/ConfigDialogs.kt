@@ -534,14 +534,11 @@ fun AntiRevokeConfigDialog(onDismiss: () -> Unit) {
             Toast.makeText(context, "已设为不提醒，消息仍会保留", Toast.LENGTH_SHORT).show()
         }
 
-        // 防自己撤回暂不可用：微信 8.0.79 在本地就改掉了消息，拦截源头来不及，
-        // 先置灰避免用户以为开关有效。代码逻辑已回退到发版基线。
         ConfigSwitch(
-            title = "保留自己撤回（暂不可用）",
-            summary = "当前微信版本暂不支持，功能已置灰",
+            title = "保留自己撤回",
+            summary = "自己撤回的消息也保持原样保留",
             key = "anti_revoke_keep_self",
-            default = false,
-            enabled = false
+            default = false
         )
 
         ConfigSectionLabel("撤回提示模板 (参考 WA 预设与变量)")

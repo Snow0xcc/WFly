@@ -134,6 +134,9 @@ object VirtualLocationHook {
                 )
                 // 版本无关兜底：扫描全部 onLocationChanged(单参) 并只保留参数类型像 Location 的
                 count += hookOnLocationChangedGeneric(bridge, classLoader)
+                // 全量经纬度 getter 兜底：微信/腾讯定位 SDK 常常直接调 getLatitude()/getLongitude()
+                // 而不经过我们抓到的那几个 onLocationChanged，这里把所有位置类的 getter 一并改写。
+                count += hookAllCoordinateGetters(bridge, classLoader)
                 xlog("DexKit onLocationChanged hooks: $count")
             }
         }.onFailure {
@@ -160,7 +163,10 @@ object VirtualLocationHook {
                 .filter { desc ->
                     val argsStart = desc.indexOf('(', desc.indexOf("->"))
                     val param = if (argsStart >= 0) desc.substring(argsStart + 1, desc.indexOf(')')) else ""
-                    param.contains("Location") || param.contains("location")
+                    param.contains("Location") || param.contains("location") ||
+                        param.contains("TencentLocation") || param.contains("sapp") ||
+                        param.contains("txlocation") || param.contains("geolocation") ||
+                        param.contains("com/tencent/mapsdk")
                 }
         }.getOrDefault(emptyList())
 
@@ -172,6 +178,61 @@ object VirtualLocationHook {
         }
         xlog("generic onLocationChanged scanned=${descriptors.size} hooked=$n")
         return n
+    }
+
+    /** 扫描全部 getLatitude/getLongitude 无参 getter（double/float），统一改写成虚拟坐标 */
+    private fun hookAllCoordinateGetters(bridge: DexKitBridge, classLoader: ClassLoader): Int {
+        val descriptors = runCatching {
+            bridge.findMethod {
+                matcher {
+                    name = "getLatitude"
+                    paramCount = 0
+                }
+            }.map { it.descriptor } + bridge.findMethod {
+                matcher {
+                    name = "getLongitude"
+                    paramCount = 0
+                }
+            }.map { it.descriptor }
+        }.getOrDefault(emptyList())
+        var n = 0
+        for (desc in descriptors.distinct()) {
+            val method = runCatching { descriptorToMethod(desc, classLoader) }.getOrNull() ?: continue
+            if (hookCoordinateGetter(method)) n++
+        }
+        xlog("coordinate getters scanned=${descriptors.size} hooked=$n")
+        return n
+    }
+
+    private val hookedGetterKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun hookCoordinateGetter(method: Method): Boolean {
+        if (method.parameterTypes.isNotEmpty()) return false
+        val rt = method.returnType
+        if (rt != Double::class.javaPrimitiveType && rt != Double::class.javaObjectType &&
+            rt != Float::class.javaPrimitiveType && rt != Float::class.javaObjectType
+        ) return false
+        val key = "${method.declaringClass.name}#${method.name}"
+        if (!hookedGetterKeys.add(key)) return false
+        val isLat = method.name.contains("at", ignoreCase = true) &&
+            !method.name.contains("ong", ignoreCase = true)
+        return runCatching {
+            method.isAccessible = true
+            XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (!VirtualLocationConfig.isEnabled()) return
+                    if (calledFromOwnConfig()) return
+                    val (enabled, lat, lon) = VirtualLocationConfig.load()
+                    if (!enabled) return
+                    val value = if (isLat) lat else lon
+                    param.result = when (rt) {
+                        Float::class.javaPrimitiveType, Float::class.javaObjectType -> value.toFloat()
+                        else -> value
+                    }
+                }
+            })
+            true
+        }.getOrDefault(false)
     }
 
     private fun hookOnLocationChangedByTag(

@@ -95,6 +95,48 @@ object ThemeWallpaperHook {
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             runCatching { ThemeWallpaperController.refreshAll() }
         }, 1800)
+        // 核心 Hook 异步装载时 LauncherUI 可能已经 resume 过了，onResume 回调收不到，
+        // 这里主动从 ActivityThread 补捞当前页面并应用壁纸（冷启动/双开进程都稳）。
+        applyToExistingActivity(0)
+    }
+
+    private fun findResumedWeChatActivity(): Activity? = runCatching {
+        val at = Class.forName("android.app.ActivityThread")
+        val current = at.getMethod("currentActivityThread").invoke(null) ?: return@runCatching null
+        val f = at.getDeclaredField("mActivities").apply { isAccessible = true }
+        val map = f.get(current) as? Map<*, *> ?: return@runCatching null
+        var best: Activity? = null
+        for (rec in map.values) {
+            if (rec == null) continue
+            val act = runCatching {
+                rec.javaClass.getDeclaredField("activity").apply { isAccessible = true }.get(rec) as? Activity
+            }.getOrNull() ?: continue
+            if (act.isFinishing || !act.javaClass.name.startsWith("com.tencent.mm")) continue
+            val resumed = runCatching {
+                (act.javaClass.getMethod("isResumed").invoke(act) as? Boolean) ?: false
+            }.getOrDefault(false)
+            if (resumed) return@runCatching act
+            if (best == null) best = act
+        }
+        best
+    }.getOrNull()
+
+    private fun applyToExistingActivity(attempt: Int) {
+        val act = findResumedWeChatActivity()
+        if (act != null) {
+            runCatching {
+                if (ThemeWallpaperConfig.isEnabled()) {
+                    ThemeWallpaperController.onActivityResume(act)
+                }
+            }
+            return
+        }
+        if (attempt < 6) {
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                { applyToExistingActivity(attempt + 1) },
+                400L
+            )
+        }
     }
 
     private fun activityFromChattingTab(tab: Any): Activity? {

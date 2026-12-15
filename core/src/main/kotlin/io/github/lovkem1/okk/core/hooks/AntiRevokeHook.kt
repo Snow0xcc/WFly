@@ -376,14 +376,15 @@ object AntiRevokeHook {
             return false
         }
 
-        if (AntiRevokeLogic.isSelfRevoke(content) && !options.keepSelfRevoke) {
-            markSelfRevokeFromValues(values, msgId)
-            xlog("MARKED self revoke DB msgId=$msgId (pass-through)")
-            return false
-        }
         if (AntiRevokeLogic.isSelfRevoke(content)) {
             markSelfRevokeFromValues(values, msgId)
-            xlog("MARKED self revoke DB msgId=$msgId (keep)")
+            if (options.keepSelfRevoke) {
+                // 保留自己撤回：直接吞掉这次 DB 更新，原消息保持原样不被替换成撤回提示
+                xlog("BLOCKED self revoke DB update msgId=$msgId (keep original)")
+                return true
+            }
+            xlog("MARKED self revoke DB msgId=$msgId (pass-through)")
+            return false
         }
 
         val session = values.getAsString("talker")

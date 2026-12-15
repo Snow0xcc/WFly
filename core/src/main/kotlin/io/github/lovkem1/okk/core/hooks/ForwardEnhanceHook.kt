@@ -61,6 +61,99 @@ object ForwardEnhanceHook {
             else "入口未命中（微信版本可能变化）"
         )
         xlog("install done create=$menuCreateHooked select=$menuSelectHooked longPress=$longPressHooked")
+        runCatching { traceRetransmitUi(classLoader) }.onFailure { xlog("trace retransmit fail: ${it.message}") }
+    }
+
+    /** 诊断：跟踪 MsgRetransmitUI 方法调用，定位语音转发在哪一步被丢弃。 */
+    private fun traceRetransmitUi(classLoader: ClassLoader) {
+        val clazz = XposedHelpers.findClass("com.tencent.mm.ui.transmit.MsgRetransmitUI", classLoader)
+        for (m in clazz.declaredMethods) {
+            if (m.name == "<init>" || m.name == "<clinit>") continue
+            runCatching {
+                m.isAccessible = true
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!isEnabled()) return
+                        xlog("MRU> ${m.name}(${param.args?.joinToString { it?.javaClass?.simpleName ?: "null" }?.take(80)})")
+                    }
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (!isEnabled()) return
+                        if (m.name == "onCreate" || m.name == "o7" || m.name == "y7" || m.name == "onActivityResult") {
+                            xlog("MRU< ${m.name} result=${param.result}")
+                        }
+                    }
+                })
+            }
+        }
+        xlog("MsgRetransmitUI traced methods=${clazz.declaredMethods.size}")
+        runCatching {
+            val x3 = XposedHelpers.findClass("com.tencent.mm.ui.chatting.x3", classLoader)
+            for (m in x3.declaredMethods) {
+                if (m.name != "h" && m.name != "e" && m.name != "c") continue
+                m.isAccessible = true
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (!isEnabled()) return
+                        val msgArg = param.args?.firstOrNull { it != null && it.javaClass.name.startsWith("com.tencent.mm.storage.") }
+                        val t = runCatching { XposedHelpers.callMethod(msgArg, "getType") }.getOrNull()
+                        val raw = runCatching { XposedHelpers.callMethod(msgArg, "j") }.getOrNull()
+                        val id = runCatching { XposedHelpers.callMethod(msgArg, "getMsgId") }.getOrNull()
+                        xlog("X3> ${m.name}(${param.args?.joinToString { it?.javaClass?.simpleName ?: "null" }?.take(100)}) msgType=$t rawContentLen=${(raw as? String)?.length} id=$id")
+                    }
+                })
+            }
+            val n3 = XposedHelpers.findClass("com.tencent.mm.ui.chatting.n3", classLoader)
+            for (m in n3.declaredMethods) {
+                if (!java.lang.reflect.Modifier.isStatic(m.modifiers)) continue
+                if (m.name.length > 2) continue
+                m.isAccessible = true
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (!isEnabled()) return
+                        val arg0 = param.args?.getOrNull(0)
+                        val extra = if (arg0 is String) " strLen=${arg0.length}" else ""
+                        xlog("N3< ${m.name} result=${param.result}$extra")
+                    }
+                })
+            }
+            // 语音消息放行：x3.h 单条转发入口会用 n3.y/n3.j 过滤特殊卡片消息，
+            // 对 type=34 语音会被误判成 0x19000031 高标志消息直接 return，导致「选择器能开但确认无反应」。
+            // 这里在转发增强启用时强制放行语音消息，让语音/收藏语音走完原生 x3.h 发送流程。
+            fun isVoiceMsg(arg: Any?): Boolean {
+                if (arg == null) return false
+                val t = runCatching { XposedHelpers.callMethod(arg, "getType") as? Int }.getOrNull() ?: return false
+                return (t and 0xFFFF) == 34
+            }
+            n3.declaredMethods.firstOrNull { it.name == "y" && it.parameterTypes.size == 1 }?.let { my ->
+                runCatching {
+                    my.isAccessible = true
+                    XposedBridge.hookMethod(my, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (!isEnabled()) return
+                            if (isVoiceMsg(param.args.getOrNull(0))) {
+                                param.result = true
+                                xlog("voice pass n3.y")
+                            }
+                        }
+                    })
+                }
+            }
+            n3.declaredMethods.firstOrNull { it.name == "j" && it.parameterTypes.size == 1 }?.let { mj ->
+                runCatching {
+                    mj.isAccessible = true
+                    XposedBridge.hookMethod(mj, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            if (!isEnabled()) return
+                            if (isVoiceMsg(param.args.getOrNull(0))) {
+                                param.result = false
+                                xlog("voice pass n3.j")
+                            }
+                        }
+                    })
+                }
+            }
+            xlog("x3/n3 traced")
+        }.onFailure { xlog("trace x3/n3 fail: ${it.message}") }
     }
 
     fun isEnabled(): Boolean =

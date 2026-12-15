@@ -102,12 +102,10 @@ object ThemeWallpaperController {
     fun isTargetActivity(activity: Activity): Boolean {
         val n = activity.javaClass.name
         if (n in blacklistExact) return false
-        // 独立聊天 Activity
-        if (n.contains("ChattingUI") && !n.contains("LauncherUI")) return false
-        if (n.contains("LauncherUI")) return true
-        if (n.contains("com.tencent.mm") && n.contains("setting", ignoreCase = true)) return true
-        if (n.contains("SettingsUI") || n.contains("MainSettingsUI")) return true
-        return false
+        // 全局生效：微信内所有常规页面（首页 / 聊天 / 设置 / 详情等）都铺壁纸，
+        // 仅排除黑名单里的相机、图库、视频通话、地图选点等强沉浸页面。
+        if (!n.startsWith("com.tencent.mm")) return false
+        return true
     }
 
     /** Launcher 内嵌聊天时隐藏壁纸 */
@@ -375,84 +373,50 @@ object ThemeWallpaperController {
     fun applyBackground(activity: Activity): Boolean {
         if (activity.isFinishing) return false
         if (!isTargetActivity(activity)) {
-            clearLauncherDecorWallpaper(activity)
-            clearLauncherContainerWallpaper(activity)
             hideOverlay(activity)
             return false
         }
         ThemeWallpaperConfig.reloadIfNeeded(force = false)
         if (!ThemeWallpaperConfig.isEnabled()) {
-            clearLauncherDecorWallpaper(activity)
-            clearLauncherContainerWallpaper(activity)
-            clearPageWallpapers(activity)
-            removeUnderlyingWallpapers(activity)
             hideOverlay(activity)
             return false
         }
-        if (isSuppressedForChat(activity)) {
-            hideOverlay(activity)
-            removeUnderlyingWallpapers(activity)
-            clearLauncherDecorWallpaper(activity)
-            clearLauncherContainerWallpaper(activity)
-            clearPageWallpapers(activity)
-            return false
-        }
-        // 聊天页也注入壁纸：范围收窄到 ChattingUILayout 一个容器，并且只清列表外壳背景，
-        // 不动气泡/输入栏层级，避免破坏聊天界面。
-        val inChat = activity.javaClass.name.contains("LauncherUI") && isChattingForeground(activity)
         val bmp = ThemeWallpaperConfig.bitmap()
         if (bmp == null || bmp.isRecycled) {
-            clearLauncherDecorWallpaper(activity)
-            clearLauncherContainerWallpaper(activity)
-            clearPageWallpapers(activity)
-            removeUnderlyingWallpapers(activity)
             hideOverlay(activity)
             return false
         }
-
         return try {
-            val pathKey = ThemeWallpaperConfig.imageKey()
-            clearLauncherDecorWallpaper(activity)
-            clearLauncherContainerWallpaper(activity)
-            clearPageWallpapers(activity)
             val decor = activity.window?.decorView as? ViewGroup ?: return false
+            val userA = ThemeWallpaperConfig.clampAlpha(ThemeWallpaperConfig.alpha())
+            // 顶层半透明壁纸蒙层：全局统一生效（首页/聊天/设置页都在同一 Activity decor 内），
+            // 完全不改微信任何页面的背景，所以点击切页不会失效，也不会有背景循环清理导致的闪烁。
+            val overlayAlpha = (userA * 0.55f).coerceIn(0.05f, 0.5f)
+            val pathKey = ThemeWallpaperConfig.imageKey()
+            val key = "$pathKey:${ThemeWallpaperConfig.formatAlpha(overlayAlpha)}"
 
-            xlog("applyBackground for ${activity.javaClass.simpleName} isChatting=${isChattingForeground(activity)}")
-
-            val userA = ThemeWallpaperConfig.alpha().coerceIn(0.15f, 1f)
-            val paintAlpha = (userA * 255f).toInt().coerceIn(60, 255)
-            val key = "$pathKey:$paintAlpha"
-
-            // 1. window 固定全屏壁纸底（最底层，不随列表滚动）
-            runCatching {
-                activity.window?.setBackgroundDrawable(CenterCropBitmapDrawable(bmp, paintAlpha))
+            var overlay = overlays[activity]?.get()
+            if (overlay == null || overlay.parent == null) {
+                overlay = findOverlay(decor) ?: createOverlay(activity, decor)
+                overlays[activity] = WeakReference(overlay)
             }
-
-            // 2. decor 固定全屏壁纸底
-            if (decor.getTag(TAG_DECOR_PATH) != key) {
-                decor.background = CenterCropBitmapDrawable(bmp, paintAlpha)
-                decor.setTag(TAG_DECOR_PATH, key)
+            if (overlay.parent !== decor) {
+                (overlay.parent as? ViewGroup)?.removeView(overlay)
+                decor.addView(overlay)
             }
-
-            // 3. 彻底移除所有顶层遮罩（消除文字被灰蒙版盖住洗淡的根源）
-            removeLauncherOverlay(activity, decor)
-
-            // 4. content 透明，露出底层壁纸
-            activity.findViewById<View>(android.R.id.content)?.let { c ->
-                c.setBackgroundColor(Color.TRANSPARENT)
+            if (overlay.getTag(TAG_PATH) != pathKey) {
+                overlay.setImageBitmap(bmp)
+                overlay.setTag(TAG_PATH, pathKey)
             }
-
-            // 5. 定向清理微信首页容器实色背景（打通壁纸透视通道）
-            clearSpecificLauncherBackgrounds(decor, 0)
-            scheduleSpecificClear(decor)
-
-            // 6. 容器级底层壁纸：decor/window 背景只解决「最底层」，
-            //    而微信首页容器（MainUIView / FrostedContentView / MMWeUIBounceView）
-            //    自带不透明背景会把壁纸整块盖住——必须在容器 index0 插一层 ImageView。
-            //    这条路径之前是死代码（无调用点），是「已应用 N 处但看不到壁纸」的根因。
-            runCatching { installUnderlyingWallpapers(decor, bmp, pathKey, inChat) }
-                .onFailure { xlog("underlying install fail: ${it.message}") }
-
+            overlay.alpha = overlayAlpha
+            overlay.visibility = View.VISIBLE
+            overlay.isClickable = false
+            overlay.isFocusable = false
+            overlay.setOnTouchListener { _, _ -> false }
+            runCatching { overlay.elevation = ELEVATION; overlay.translationZ = ELEVATION }
+            keepFront(activity, overlay)
+            installKeeper(activity, decor, overlay)
+            xlog("global overlay applied ${activity.javaClass.simpleName} a=$overlayAlpha chat=${isChattingForeground(activity)}")
             true
         } catch (t: Throwable) {
             xlog("apply fail: ${t.message}")
@@ -1338,16 +1302,6 @@ object ThemeWallpaperController {
             if (act == null || act.isFinishing || !ThemeWallpaperConfig.isEnabled()) {
                 return true
             }
-            if (act.javaClass.name.contains("LauncherUI") && isForceVisible(act)) {
-                if (overlay.parent !== decor) return true
-                showOverlay(act, overlay)
-                return true
-            }
-            // 内嵌聊天则隐藏
-            if (act.javaClass.name.contains("LauncherUI") && isChattingForeground(act)) {
-                hideOverlay(act)
-                return true
-            }
             if (overlay.parent !== decor) return true
             showOverlay(act, overlay)
             // 仅当不在最顶时调整，减少开销
@@ -1363,7 +1317,7 @@ object ThemeWallpaperController {
             val act = activityRef.get() ?: return
             if (!ThemeWallpaperConfig.isEnabled()) return
             mainHandler.post {
-                if (!act.isFinishing && (isForceVisible(act) || !isChattingForeground(act))) keepFront(act, overlay)
+                if (!act.isFinishing && ThemeWallpaperConfig.isEnabled()) keepFront(act, overlay)
             }
         }
 
