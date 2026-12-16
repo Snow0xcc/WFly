@@ -107,6 +107,7 @@ object VoiceForwardController {
         val durationMs = data.durationMs.coerceAtLeast(1000L).coerceAtMost(60_000L)
         val content = "$self:$durationMs:0"
         val createTime = System.currentTimeMillis() / 1000L
+        MessageStorageBridge.ensureReady(classLoader)
         xlog("forward start ready=${MessageStorageBridge.ready()} target=$target " +
             "short=$usedShort dur=${durationMs}ms favorite=${data.fromFavorite}")
 

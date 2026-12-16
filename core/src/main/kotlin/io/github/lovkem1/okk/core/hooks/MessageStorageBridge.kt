@@ -74,6 +74,38 @@ object MessageStorageBridge {
         }
     }
 
+    /**
+     * 语音转发按需补齐入口：防撤回回退到撤回前拦截体系后不再代为注册，
+     * 这里直接反射 f9.Nb 并复用已解析的 f9 单例，不新增 DexKit 扫描。
+     */
+    fun ensureReady(classLoader: ClassLoader): Boolean {
+        if (ready()) return true
+        if (insertMethod == null) {
+            val f9 = runCatching { classLoader.loadClass("com.tencent.mm.storage.f9") }.getOrNull()
+            if (f9 != null) {
+                var c: Class<*>? = f9
+                var found: Method? = null
+                while (c != null && found == null) {
+                    found = c.declaredMethods.firstOrNull {
+                        it.name == "Nb" && it.parameterTypes.isNotEmpty()
+                    }
+                    c = c.superclass
+                }
+                found?.let {
+                    registerInsert(it)
+                    registerMessageClass(it.parameterTypes[0])
+                    xlog("insert method resolved via reflection: $it")
+                }
+            }
+        }
+        resolveStorageFromClassLoader(classLoader)
+        if (messageClass == null) {
+            runCatching { classLoader.loadClass("com.tencent.mm.storage.e9") }
+                .getOrNull()?.let { registerMessageClass(it) }
+        }
+        return ready()
+    }
+
     fun ready(): Boolean = storage != null && insertMethod != null
 
     /** 插入一条消息；f9.Nb 内部会 doNotify，聊天列表会重新 bind（气泡样式随之重新应用）。 */

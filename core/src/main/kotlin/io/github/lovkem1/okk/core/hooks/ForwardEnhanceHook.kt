@@ -274,8 +274,12 @@ object ForwardEnhanceHook {
                             if (title == "撤回" || title == "删除") {
                                 xlog("menu item clicked title=$title activeMsg=${activeRef?.msgId}")
                                 if (title == "撤回") {
-                                    // 不在撤回前拦截：仅登记本地主动撤回链路的上下文
-                                    SelfRevokeRestore.markMenuRevoke(activeRef?.msgId ?: 0L)
+                                    AntiRevokeHook.onRevokeActionClicked(activeRef?.msgId ?: 0L)
+                                    // 保留自己撤回：本地内存改写发生在写库/网络请求之前，只能从点击入口吞掉
+                                    if (AntiRevokeHook.shouldSwallowSelfRevokeClick()) {
+                                        xlog("SWALLOWED self revoke menu click (chat select)")
+                                        param.setResult(null)
+                                    }
                                 }
                             }
                             return

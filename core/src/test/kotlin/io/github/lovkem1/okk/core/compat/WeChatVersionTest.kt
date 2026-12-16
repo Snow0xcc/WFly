@@ -15,11 +15,14 @@ class WeChatVersionTest {
     }
 
     @Test
-    fun primaryRange_includes_69_to_76() {
-        for (p in 69..76) {
-            val v = WeChatVersion("8.0.$p", 3000L + p, WeChatVersion.Channel.CN)
-            assertTrue("8.0.$p should be primary", v.inPrimaryRange)
-            assertEquals("主适配", v.supportLabel)
+    fun primaryRange_only_79() {
+        val v = WeChatVersion("8.0.79", 3200L, WeChatVersion.Channel.CN)
+        assertTrue(v.inPrimaryRange)
+        assertEquals("8.0.79（适配）", v.supportLabel)
+        for (p in 69..78) {
+            val other = WeChatVersion("8.0.$p", 3000L + p, WeChatVersion.Channel.CN)
+            assertFalse("8.0.$p should not be primary", other.inPrimaryRange)
+            assertEquals("暂未适配", other.supportLabel)
         }
     }
 
@@ -31,18 +34,18 @@ class WeChatVersionTest {
     }
 
     @Test
-    fun primaryRange_includes_80() {
+    fun primaryRange_excludes_80() {
         val v = WeChatVersion("8.0.80", 3220L, WeChatVersion.Channel.CN)
-        assertTrue(v.inPrimaryRange)
-        assertEquals("主适配", v.supportLabel)
+        assertFalse(v.inPrimaryRange)
+        assertEquals("暂未适配", v.supportLabel)
     }
 
     @Test
     fun summary_contains_channel() {
-        val s = WeChatVersion("8.0.72", 3100, WeChatVersion.Channel.CN).summary()
-        assertTrue(s.contains("8.0.72"))
+        val s = WeChatVersion("8.0.79", 3200, WeChatVersion.Channel.CN).summary()
+        assertTrue(s.contains("8.0.79"))
         assertTrue(s.contains("CN"))
-        assertTrue(s.contains("主适配"))
+        assertTrue(s.contains("（适配）"))
     }
 
     @Test
