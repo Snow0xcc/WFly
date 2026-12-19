@@ -20,6 +20,7 @@ object NativeHider {
 
     private const val TAG = "WFly-Native"
     private const val LIBRARY_NAME = "wflyhide"
+    private const val SHADOWHOOK_LIBRARY_NAME = "shadowhook"
 
     private val loaded = AtomicBoolean(false)
     private val disabledLogged = AtomicBoolean(false)
@@ -41,6 +42,10 @@ object NativeHider {
             return
         }
 
+        val shadowhookLoadedByPath = runCatching {
+            System.loadLibrary(SHADOWHOOK_LIBRARY_NAME)
+            true
+        }.getOrDefault(false)
         val loadedByPath = runCatching {
             System.loadLibrary(LIBRARY_NAME)
             true
@@ -48,7 +53,7 @@ object NativeHider {
 
         if (loadedByPath) {
             loaded.set(true)
-            log("libwflyhide.so loaded from library path")
+            log("libwflyhide.so loaded from library path (shadowhook=$shadowhookLoadedByPath)")
             return
         }
 
@@ -67,21 +72,30 @@ object NativeHider {
         return runCatching {
             val abi = if (Process.is64Bit()) "arm64-v8a" else "armeabi-v7a"
             val outDir = File(ctx.cacheDir, "wfly-native").apply { mkdirs() }
-            val outFile = File(outDir, "libwflyhide-$abi.so")
-            if (!outFile.exists() || outFile.length() == 0L) {
-                ZipFile(apkPath).use { zip ->
-                    val entry = zip.getEntry("lib/$abi/libwflyhide.so") ?: return false
-                    zip.getInputStream(entry).use { input ->
-                        outFile.outputStream().use { output -> input.copyTo(output) }
-                    }
+            ZipFile(apkPath).use { zip ->
+                val shadowhookFile = extractLib(zip, abi, "libshadowhook.so", outDir)
+                val wflyhideFile = extractLib(zip, abi, "libwflyhide.so", outDir) ?: return false
+                if (shadowhookFile != null) {
+                    runCatching { System.load(shadowhookFile.absolutePath) }
                 }
+                System.load(wflyhideFile.absolutePath)
+                true
             }
-            System.load(outFile.absolutePath)
-            true
         }.getOrElse {
             log("native apk fallback failed: ${it.javaClass.simpleName}: ${it.message}")
             false
         }
+    }
+
+    private fun extractLib(zip: ZipFile, abi: String, name: String, outDir: File): File? {
+        val entry = zip.getEntry("lib/$abi/$name") ?: return null
+        val outFile = File(outDir, "$abi-$name")
+        if (!outFile.exists() || outFile.length() == 0L) {
+            zip.getInputStream(entry).use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        return outFile
     }
 
     private fun log(message: String) {

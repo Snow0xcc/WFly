@@ -1,6 +1,6 @@
 name=WFly
 author=WFly
-version=1.2.90
+version=1.2.91
 minApiVersion=102
 targetApiVersion=102
 staticScope=true

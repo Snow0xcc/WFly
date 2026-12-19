@@ -6,7 +6,7 @@
 
 #include <jni.h>
 #include <android/log.h>
-#include <shadowhook.h>
+#include <dlfcn.h>
 #include <sys/system_properties.h>
 
 #include <atomic>
@@ -25,6 +25,51 @@
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
 namespace {
+
+// ── ShadowHook 运行时 ABI（dlopen libshadowhook.so，避免 CMake Prefab 依赖）──
+
+using ShadowhookMode = int;
+constexpr ShadowhookMode kShadowhookModeUnique = 1;  // SHADOWHOOK_MODE_UNIQUE
+
+using ShadowhookInitFn = int (*)(ShadowhookMode, bool);
+using ShadowhookGetErrnoFn = int (*)();
+using ShadowhookToErrmsgFn = const char* (*)(int);
+using ShadowhookHookSymNameFn = void* (*)(const char*, const char*, void*, void**);
+using ShadowhookGetVersionFn = const char* (*)();
+
+struct ShadowhookApi {
+    ShadowhookInitFn init = nullptr;
+    ShadowhookGetErrnoFn get_errno = nullptr;
+    ShadowhookToErrmsgFn to_errmsg = nullptr;
+    ShadowhookHookSymNameFn hook_sym_name = nullptr;
+    ShadowhookGetVersionFn get_version = nullptr;
+};
+
+ShadowhookApi g_shadowhook;
+
+bool load_shadowhook() {
+    void* handle = dlopen("libshadowhook.so", RTLD_NOW | RTLD_GLOBAL);
+    if (handle == nullptr) {
+        LOGW("dlopen libshadowhook.so failed: %s", dlerror());
+        return false;
+    }
+    g_shadowhook.init = reinterpret_cast<ShadowhookInitFn>(dlsym(handle, "shadowhook_init"));
+    g_shadowhook.get_errno =
+        reinterpret_cast<ShadowhookGetErrnoFn>(dlsym(handle, "shadowhook_get_errno"));
+    g_shadowhook.to_errmsg =
+        reinterpret_cast<ShadowhookToErrmsgFn>(dlsym(handle, "shadowhook_to_errmsg"));
+    g_shadowhook.hook_sym_name =
+        reinterpret_cast<ShadowhookHookSymNameFn>(dlsym(handle, "shadowhook_hook_sym_name"));
+    g_shadowhook.get_version =
+        reinterpret_cast<ShadowhookGetVersionFn>(dlsym(handle, "shadowhook_get_version"));
+    if (g_shadowhook.init == nullptr || g_shadowhook.get_errno == nullptr ||
+        g_shadowhook.to_errmsg == nullptr || g_shadowhook.hook_sym_name == nullptr ||
+        g_shadowhook.get_version == nullptr) {
+        LOGW("libshadowhook.so missing required symbols");
+        return false;
+    }
+    return true;
+}
 
 // ── 系统属性隐藏 ────────────────────────────────────────────────────────────
 
@@ -288,14 +333,16 @@ ssize_t proxy_readlinkat(int dirfd, const char* pathname, char* buf, size_t bufs
 // ── ShadowHook 安装 ───────────────────────────────────────────────────────
 
 bool hook_libc_symbol(const char* symbol, void* replacement, void** original) {
-    void* stub = shadowhook_hook_sym_name("libc.so", symbol, replacement, original);
+    if (g_shadowhook.hook_sym_name == nullptr) return false;
+    void* stub = g_shadowhook.hook_sym_name("libc.so", symbol, replacement, original);
     if (stub != nullptr && *original != nullptr) {
         LOGI("hooked libc.so!%s", symbol);
         return true;
     }
-    const int error = shadowhook_get_errno();
-    LOGW("hook libc.so!%s failed: errno=%d (%s)", symbol, error,
-         shadowhook_to_errmsg(error));
+    const int error = g_shadowhook.get_errno != nullptr ? g_shadowhook.get_errno() : -1;
+    const char* message =
+        g_shadowhook.to_errmsg != nullptr ? g_shadowhook.to_errmsg(error) : "unavailable";
+    LOGW("hook libc.so!%s failed: errno=%d (%s)", symbol, error, message);
     return false;
 }
 
@@ -363,9 +410,13 @@ void run_self_tests() {
 }
 
 void install_hooks() {
-    const int init_result = shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false);
-    LOGI("shadowhook v%s init result=%d (%s)", shadowhook_get_version(),
-         init_result, shadowhook_to_errmsg(init_result));
+    if (!load_shadowhook()) {
+        LOGW("shadowhook unavailable; native hooks skipped (fail-open)");
+        return;
+    }
+    const int init_result = g_shadowhook.init(kShadowhookModeUnique, false);
+    LOGI("shadowhook v%s init result=%d (%s)", g_shadowhook.get_version(),
+         init_result, g_shadowhook.to_errmsg(init_result));
 
     const int property_hooks = install_property_hooks();
     const int file_hooks = install_file_hooks();

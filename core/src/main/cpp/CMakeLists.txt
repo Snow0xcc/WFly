@@ -5,9 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# ShadowHook AAR 通过 Prefab 提供 libshadowhook.so 与 shadowhook.h
-find_package(shadowhook REQUIRED CONFIG)
-
+# ShadowHook 在运行时从同模块 APK 的 lib 目录 dlopen，构建期不依赖 CMake Prefab 包
 add_library(wflyhide SHARED
     wfly_hide.cpp
 )
@@ -29,6 +27,6 @@ target_link_options(wflyhide PRIVATE
 )
 
 target_link_libraries(wflyhide PRIVATE
-    shadowhook::shadowhook
     log
+    dl
 )

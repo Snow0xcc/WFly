@@ -21,9 +21,9 @@
 
 | 项 | 位置 | 当前值 |
 |---|---|---|
-| versionCode | `app/build.gradle.kts` → `defaultConfig.versionCode` | `46` |
-| versionName | 同上 → `versionName` | `1.2.90` |
-| GitHub Release tag | 当前仓库 | `v1.2.90`（= `v` + VersionName） |
+| versionCode | `app/build.gradle.kts` → `defaultConfig.versionCode` | `47` |
+| versionName | 同上 → `versionName` | `1.2.91` |
+| GitHub Release tag | 当前仓库 | `v1.2.91`（= `v` + VersionName） |
 
 **每次发版必须同时递增 versionCode 和 versionName，并创建全新的 tag；旧 tag 不得复用。**
 
@@ -114,8 +114,8 @@ gradle :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease
 确认 `main` 已推送且工作区干净后，创建并推送版本标签：
 
 ```bash
-git tag -a v1.2.90 -m "WFly 1.2.90"
-git push origin v1.2.90
+git tag -a v1.2.91 -m "WFly 1.2.91"
+git push origin v1.2.91
 
 # 查看流水线
 gh run list -R Snow0xcc/WFly --workflow release.yml
@@ -139,17 +139,17 @@ GitHub Release **发布后不可修改**（tag、资产、正文均不可变）�
 ## 6. 发布后核验
 
 ```bash
-gh release view v1.2.90 -R Snow0xcc/WFly
+gh release view v1.2.91 -R Snow0xcc/WFly
 gh run view -R Snow0xcc/WFly --log
 ```
 
 下载 Release 附件后核验：
 
 ```bash
-apksigner verify --verbose --print-certs WFly-1.2.90-release-api102.apk
-sha256sum -c WFly-1.2.90-release-api102.apk.sha256
-apksigner verify --verbose --print-certs WFly-1.2.90-release-api100.apk
-sha256sum -c WFly-1.2.90-release-api100.apk.sha256
+apksigner verify --verbose --print-certs WFly-1.2.91-release-api102.apk
+sha256sum -c WFly-1.2.91-release-api102.apk.sha256
+apksigner verify --verbose --print-certs WFly-1.2.91-release-api100.apk
+sha256sum -c WFly-1.2.91-release-api100.apk.sha256
 ```
 
 确认证书 SHA-256 与 Release 说明、`keystore.properties` 中记录一致；任何版本号、包名或证书指纹不一致都不能对外发布。
