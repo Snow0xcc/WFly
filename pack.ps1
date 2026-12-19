@@ -5,7 +5,7 @@
 #   powershell -File pack.ps1 -Install     # 构建后 adb 安装并强停微信
 param(
     [switch]$Install,
-    # 不升版本号时用于区分修 bug 包：WFly-1.2.88-fix-grouptab.apk
+    # 不升版本号时用于区分修 bug 包：WFly-1.2.89-fix-grouptab.apk
     [string]$Tag = ""
 )
 

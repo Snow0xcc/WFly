@@ -25,8 +25,8 @@ android {
         applicationId = "io.github.wfly"
         minSdk = 26
         targetSdk = 37
-        versionCode = 44
-        versionName = "1.2.88"
+        versionCode = 45
+        versionName = "1.2.89"
         // 真机主流 arm64；去掉 x86 模拟器 so 减小体积
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

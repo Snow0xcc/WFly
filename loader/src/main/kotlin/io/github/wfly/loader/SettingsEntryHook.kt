@@ -27,6 +27,7 @@ import io.github.wfly.loader.ui.WFlySettingsDialog
 import io.github.wfly.core.xposed.XC_MethodHook
 import io.github.wfly.core.xposed.XposedBridge
 import io.github.wfly.core.xposed.XposedHelpers
+import java.lang.reflect.Modifier
 import java.util.Collections
 import java.util.LinkedList
 import java.util.WeakHashMap
@@ -95,16 +96,24 @@ object SettingsEntryHook {
             return 0
         }
         var hooked = 0
-        runCatching {
-            XposedHelpers.findAndHookMethod(dataSource, "onCreate", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    cleanModernPlaceholders(param.thisObject)
-                }
-            })
-            hooked++
-        }.onFailure { xlog("modern cleanup onCreate hook fail: ${it.message}") }
+        // onCreate 并非所有版本的数据源都有；缺失时跳过清理，不再产生失败日志。
+        val onCreate = ReflectCompat.findDeclaredMethod(dataSource, "onCreate", paramCount = 0)
+        if (onCreate != null && !Modifier.isAbstract(onCreate.modifiers)) {
+            runCatching {
+                onCreate.isAccessible = true
+                XposedBridge.hookMethod(onCreate, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        cleanModernPlaceholders(param.thisObject)
+                    }
+                })
+                hooked++
+            }.onFailure { xlog("modern cleanup onCreate hook fail: ${it.message}") }
+        } else {
+            xlog("modern cleanup onCreate not present on ${dataSource.name}, skip")
+        }
         for (m in dataSource.declaredMethods) {
             if (m.parameterCount !in 0..3) continue
+            if (Modifier.isAbstract(m.modifiers)) continue
             if (m.name.length > 2 && m.name != "a" && m.name != "c" && m.name != "getData") continue
             runCatching {
                 XposedBridge.hookMethod(m, object : XC_MethodHook() {
@@ -143,27 +152,35 @@ object SettingsEntryHook {
     }
 
     private fun resolveDataSourceClass(classLoader: ClassLoader, context: Context?): Class<*>? {
-        // 1) 69 混淆名
-        ReflectCompat.findClass(WeChatClassNames.Obfuscated69.SETTING_DATA_SOURCE, classLoader)
-            ?.let { return it }
-
-        // 2) DexKit 特征日志（全版本命中；不向 loader 暴露 DexKitBridge 类型）
+        // 1) DexKit 特征日志优先；旧混淆名（如 8.0.80 的 hy3.d 已变成动画类）会碰撞无关类，
+        //    必须经结构校验后才能采用。
         if (context != null) {
-            val found = DexKitSupport.findClassByStrings(
+            DexKitSupport.findClassByStringsAll(
                 context,
                 classLoader,
                 ModulePathHolder.modulePath,
                 WeChatClassNames.SETTING_DATA_SOURCE_TAG,
                 WeChatClassNames.SETTING_DATA_SIZE_LOG
-            ) ?: DexKitSupport.findClassByStrings(
+            ).firstOrNull { isPlausibleDataSource(it) }?.let { return it }
+            DexKitSupport.findClassByStringsAll(
                 context,
                 classLoader,
                 ModulePathHolder.modulePath,
                 WeChatClassNames.SETTING_DATA_SOURCE_TAG
-            )
-            if (found != null) return found
+            ).firstOrNull { isPlausibleDataSource(it) }?.let { return it }
         }
-        return null
+
+        // 2) 8.0.69 混淆兜底：同样要求结构校验
+        return ReflectCompat.findClass(WeChatClassNames.Obfuscated69.SETTING_DATA_SOURCE, classLoader)
+            ?.takeIf { isPlausibleDataSource(it) }
+    }
+
+    private fun isPlausibleDataSource(clazz: Class<*>): Boolean {
+        if (clazz.isInterface || clazz.isAnnotation || clazz.isEnum) return false
+        // SettingDataSource 持有设置分组列表；纯日志辅助类/动画类没有 List 形态字段。
+        return ReflectCompat.hierarchy(clazz).any { c ->
+            c.declaredFields.any { List::class.java.isAssignableFrom(it.type) }
+        }
     }
 
     private fun hookPersonalBehaviors(personal: Class<*>, classLoader: ClassLoader) {
@@ -479,7 +496,8 @@ object SettingsEntryHook {
         ReflectCompat.hierarchy(plus)
             .flatMap { it.declaredMethods.asSequence() }
             .filter { m ->
-                m.parameterTypes.isEmpty() &&
+                !Modifier.isAbstract(m.modifiers) &&
+                    m.parameterTypes.isEmpty() &&
                     (m.returnType == Boolean::class.javaPrimitiveType || m.returnType == Void.TYPE)
             }
             .forEach { method ->
@@ -500,7 +518,8 @@ object SettingsEntryHook {
         ReflectCompat.hierarchy(plus)
             .flatMap { it.declaredMethods.asSequence() }
             .filter { m ->
-                m.parameterTypes.isEmpty() &&
+                !Modifier.isAbstract(m.modifiers) &&
+                    m.parameterTypes.isEmpty() &&
                     android.widget.BaseAdapter::class.java.isAssignableFrom(m.returnType)
             }
             .forEach { method ->
