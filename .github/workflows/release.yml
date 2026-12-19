@@ -137,7 +137,7 @@ jobs:
           CERT_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
           printf '%s\n' "$CERT_OUT"
           ACTUAL_SHA=$(printf '%s\n' "$CERT_OUT" |
-            awk -F': ' '/certificate SHA-256 digest/{print $2; exit}' |
+            awk -F': ' '/certificate SHA-256 digest/{print $NF; exit}' |
             tr -d ':' | tr '[:lower:]' '[:upper:]')
           if [ "$ACTUAL_SHA" != "$WFLY_EXPECTED_SHA256" ]; then
             echo "ERROR: APK certificate SHA256 mismatch: $ACTUAL_SHA != $WFLY_EXPECTED_SHA256"; exit 1
