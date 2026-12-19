@@ -1,10 +1,20 @@
 # WFly release：R8 压缩 + 混淆
 # 仅保留对外入口与反射/JNI 边界，其余可裁剪混淆
-# libxposed API 102 入口（META-INF/xposed/java_init.list 写死类名）
+# libxposed API 102 入口（api102 风味 java_init.list 写死类名）
 -keep class io.github.wfly.loader.ModernHookEntry {
     public <init>();
     public *;
 }
+
+# libxposed API 100 入口（api100 风味 java_init.list 写死类名）
+-keep class io.github.wfly.loader.Api100HookEntry {
+    public <init>(io.github.libxposed.api.XposedInterface, io.github.libxposed.api.XposedModuleInterface$ModuleLoadedParam);
+    public *;
+}
+
+# libxposed API 100 Hooker 类需保留静态注解方法供框架反射查找
+-keep class io.github.wfly.core.xposed.LegacyHooker100 { *; }
+-keep class io.github.wfly.core.xposed.LegacyHooker100$HookContext { *; }
 
 # 诊断日志区运行时写入，勿整类删掉
 -keep class io.github.wfly.core.hooks.ModuleLog {
@@ -66,6 +76,9 @@
 # libxposed（compileOnly，宿主注入）
 -keep class * implements io.github.libxposed.api.XposedInterface$Hooker {
     public java.lang.Object intercept(io.github.libxposed.api.XposedInterface$Chain);
+}
+-keep,allowoptimization class io.github.wfly.core.xposed.LegacyHooker100 {
+    <methods>;
 }
 -dontwarn io.github.libxposed.api.**
 -dontwarn de.robv.android.xposed.**

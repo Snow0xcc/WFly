@@ -11,7 +11,7 @@
 | 工作流 | 触发条件 | 作用 |
 |---|---|---|
 | `.github/workflows/build.yml` | push `main` / 手动 | Debug 编译验证，不读取签名 Secrets |
-| `.github/workflows/release.yml` | 推送 `v*` 标签 | 正式签名、校验、在当前仓库创建 GitHub Release |
+| `.github/workflows/release.yml` | 推送 `v*` 标签 | 正式签名、校验两个风味（`api100` / `api102`）、在当前仓库创建 GitHub Release |
 
 **数据流**：本地提交并推送到 `main` → 推送 `v<versionName>` 标签 → GitHub Actions 在 Runner 内解码 keystore 并正式签名 → 校验版本、包名和证书指纹 → 在当前仓库自动发布 Release。
 
@@ -30,7 +30,10 @@
 > ⚠️ 发布前用以下命令确认代码版本与 tag 一致：
 > `grep 'versionCode =' app/build.gradle.kts && grep 'versionName =' app/build.gradle.kts`
 >
-> **API 102 注意**：`module.prop` 为 `minApiVersion=102` / `targetApiVersion=102`，且 `autoHotReload=true`；仅 LSPosed 2.0.3+ / Vector 2.2+ 可加载。
+> **双风味 API 注意**（`xposedApi` flavor dimension，同一 versionCode/versionName）：
+> - `api100`：`module.prop` 为 `minApiVersion=100` / `targetApiVersion=100`，无热重载；适用于 LSPosed 1.9.x。
+> - `api102`：`module.prop` 为 `minApiVersion=102` / `targetApiVersion=102`，且 `autoHotReload=true`；适用于 LSPosed 2.0.3+ / Vector 2.2+。
+> - 两个风味的入口与 Xposed 兼容层分别位于 `loader/src/<flavor>`、`core/src/<flavor>`；`xposed-api100` 模块仅为 API 100 编译期 stub，不得打包进 APK。
 
 ---
 
@@ -41,6 +44,7 @@
 - [ ] `java_init.list` 入口类名为 `io.github.wfly.loader.ModernHookEntry`
 - [ ] README 的“开源二改版”声明与 upstream 归属说明仍在
 - [ ] README 适配口径与 `WeChatVersion.PRIMARY_RANGE_LABEL` 一致（微信 8.0.69–8.0.80，当前验证 8.0.80）
+- [ ] 双风味资源齐全：`app/src/api100/resources/META-INF/xposed/{module.prop,java_init.list}`（API 100 / `Api100HookEntry`）与 `app/src/api102/...`（API 102 / `ModernHookEntry`）
 - [ ] 未将任何 keystore / 密码 / Token 提交到仓库
 - [ ] `WFLY_KEYSTORE_BASE64` / `WFLY_STORE_PASSWORD` / `WFLY_KEY_ALIAS` / `WFLY_KEY_PASSWORD` 已配置到 `release` Environment
 - [ ] 本地 `release-wfly.keystore` 已有离线备份；丢失后无法对同包名覆盖升级
@@ -121,10 +125,10 @@ gh run watch -R Snow0xcc/WFly
 1. 校验 tag `v<versionName>` 与 `app/build.gradle.kts` 的 `versionName` 一致；
 2. 从 `WFLY_KEYSTORE_BASE64` 解码临时 keystore（仅存在于 Runner 临时目录）；
 3. 用 `keytool` 提取证书 SHA-256，写入 `WFLY_EXPECTED_SHA256` 注入构建；
-4. 执行 `gradle :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease`；
-5. 用 `apksigner` 验证签名证书指纹，用 `aapt` 验证包名、versionName、versionCode；
-6. 生成 `WFly-<versionName>-release.apk` 和 `.sha256`；
-7. 在当前仓库创建 GitHub Release（附 APK、SHA-256 与证书指纹）。
+4. 执行 `gradle :app:assembleApi100Release :app:assembleApi102Release -x lintVitalRelease -x lintVitalAnalyzeRelease`；
+5. 对两个风味分别用 `apksigner` 验证签名证书指纹，用 `aapt` 验证包名、versionName、versionCode，并校验 `META-INF/xposed/module.prop` 的 min/target API 与风味一致；
+6. 生成 `WFly-<versionName>-release-api100.apk` / `WFly-<versionName>-release-api102.apk` 及各自 `.sha256`；
+7. 在当前仓库创建 GitHub Release（附两个风味的 APK、SHA-256 与证书指纹）。
 
 GitHub Release **发布后不可修改**（tag、资产、正文均不可变）；如需修复只能递增版本并使用全新 tag。
 
@@ -140,8 +144,10 @@ gh run view -R Snow0xcc/WFly --log
 下载 Release 附件后核验：
 
 ```bash
-apksigner verify --verbose --print-certs WFly-1.2.87-release.apk
-sha256sum -c WFly-1.2.87-release.apk.sha256
+apksigner verify --verbose --print-certs WFly-1.2.87-release-api102.apk
+sha256sum -c WFly-1.2.87-release-api102.apk.sha256
+apksigner verify --verbose --print-certs WFly-1.2.87-release-api100.apk
+sha256sum -c WFly-1.2.87-release-api100.apk.sha256
 ```
 
 确认证书 SHA-256 与 Release 说明、`keystore.properties` 中记录一致；任何版本号、包名或证书指纹不一致都不能对外发布。
@@ -158,4 +164,6 @@ sha256sum -c WFly-1.2.87-release.apk.sha256
 | 禁止自定义放行 | `gradle.properties` 中 `wfly.allowCustomSignature=false`，不得为正式发布包改成 `true` |
 | tag 不可复用 | 发布后的 Release/tag 不可修改；下一次发版先递增 `versionCode` / `versionName` |
 | 编译环境 | 云端使用 JDK 17 + Android platform `android-37`（由 `android-37.2` 解压）+ build-tools `37.0.0` + Gradle 9.6.1 |
+| 风味选择 | `api100` 面向 LSPosed 1.9.x（libxposed API 100）；`api102` 面向 LSPosed 2.0.3+ / Vector 2.2+（API 102）。LSPosed 2.x 已移除对 API 100 的支持，低版本用户必须使用 `api100` 包；2.x 用户必须使用 `api102` 包 |
+| API 100 Hooker | 框架按类反射查找 `@XposedHooker` 的 `public static` `@BeforeInvocation` / `@AfterInvocation` 方法；`LegacyHooker100` 与其内部类已被 ProGuard keep，禁止重命名或删除注解 |
 | 公共目录 | 公共配置目录为 `/storage/emulated/0/Android/media/com.tencent.mm/WFly`；WFly 不读取也不自动迁移旧 `OKK` / `AChat` 目录 |

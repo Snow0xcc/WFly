@@ -6,7 +6,7 @@
 > |---|---|
 > | 上游来源 | [vip772/OKK](https://github.com/vip772/OKK)（Apache-2.0 / 以原仓库 LICENSE 为准） |
 > | 修改者 | lovkem1（二改维护者） |
-> | 本版定位 | 模块名 **WFly**（由 OKK / Lokk 重构更名），包名 `io.github.wfly`。适配微信 8.0.69–8.0.80（当前验证 8.0.80，国服 / Play）；新增朋友圈视频不自动播放、群成员头衔（文字与配色可自定义）；修复朋友圈广告拦截；放行自定义签名、保留上游全部功能 |
+> | 本版定位 | 模块名 **WFly**（由 OKK / Lokk 重构更名），包名 `io.github.wfly`。适配微信 8.0.69–8.0.80（当前验证 8.0.80，国服 / Play）；提供 `api100`（LSPosed 1.9.x）与 `api102`（LSPosed 2.0.3+ / Vector 2.2+）双风味安装包；新增朋友圈视频不自动播放、群成员头衔（文字与配色可自定义）；修复朋友圈广告拦截；放行自定义签名、保留上游全部功能 |
 > | 发布流程 | 详见 [发布流程SOP.md](发布流程SOP.md) |
 >
 > 问题与反馈请提本仓库 Issue，**不要**打扰上游作者。
@@ -132,7 +132,7 @@ WFly/
 ### GitHub Actions 发布
 
 - 推送到 `main` 会运行 `.github/workflows/build.yml`，验证 debug 编译。
-- 推送 `v1.2.87` 这种 `v<versionName>` 标签会触发 `.github/workflows/release.yml`：在 GitHub Runner 中使用 Android keystore Secrets 完成正式签名、校验版本与证书指纹，并在当前仓库自动创建 GitHub Release（附 APK 与 SHA-256 校验文件）。
+- 推送 `v1.2.87` 这种 `v<versionName>` 标签会触发 `.github/workflows/release.yml`：在 GitHub Runner 中使用 Android keystore Secrets 完成正式签名、校验版本与证书指纹，并在当前仓库自动创建 GitHub Release（附 `api100` / `api102` 两个 APK 与各自 SHA-256 校验文件）。
 - 正式签名 Secrets 只需放在本仓库的 `release` Environment 中，不需要发布到任何第三方仓库。
 
 ### 执行编译
@@ -144,7 +144,8 @@ WFly/
 .\pack.ps1
 
 # 或使用系统 Gradle 直接构建（仓库未附带 wrapper jar；需先设置上述签名环境变量）
-gradle :app:assembleRelease
+# 同时构建 LSPosed 1.9.x（api100）与 LSPosed 2.x（api102）两份安装包
+gradle :app:assembleApi100Release :app:assembleApi102Release
 ```
 
 <br>
@@ -155,7 +156,7 @@ gradle :app:assembleRelease
 
 ## 💡 使用方法
 
-1. 在已安装 **LSPosed** 的 Android 环境中安装 **WFly**（包名 `io.github.wfly`）。本项目与旧 OKK / Lokk 包名不兼容，**请先卸载旧模块再安装**。
+1. 在已安装 **LSPosed** 的 Android 环境中安装对应风味的 **WFly**（包名 `io.github.wfly`）：LSPosed 1.9.x 使用 `api100` 包，LSPosed 2.0.3+ / Vector 2.2+ 使用 `api102` 包。本项目与旧 OKK / Lokk 包名不兼容，**请先卸载旧模块再安装**。
 2. 打开 LSPosed 管理器，启用 **WFly** 模块并勾选作用域 **微信 (`com.tencent.mm`)**。
 3. 在系统设置中为 **WFly** 开启「所有文件访问权限」（特殊应用权限 → 所有文件访问权限）。公共配置目录为 `/storage/emulated/0/Android/media/com.tencent.mm/WFly`，WFly 使用全新配置，不读取也不自动迁移旧 `OKK` / `AChat` 目录中的配置或脚本。
 4. 强行停止微信进程后重新启动。

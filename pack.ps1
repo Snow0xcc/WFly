@@ -59,20 +59,27 @@ try {
         }
         $gradleCmd = Get-Command ".\gradlew.bat" -ErrorAction SilentlyContinue
     }
-    Write-Host "==> assembleRelease (minify + shrink + obfuscate)"
-    & $gradleCmd.Source :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease --no-daemon
+    Write-Host "==> assembleApi100Release + assembleApi102Release (minify + shrink + obfuscate)"
+    & $gradleCmd.Source :app:assembleApi100Release :app:assembleApi102Release -x lintVitalRelease -x lintVitalAnalyzeRelease --no-daemon
     if ($LASTEXITCODE -ne 0) {
         throw "assembleRelease failed: $LASTEXITCODE"
     }
 
-    $apk = Join-Path $Root "app\build\outputs\apk\release\app-release.apk"
-    if (-not (Test-Path $apk)) {
-        $apk = Get-ChildItem (Join-Path $Root "app\build\outputs\apk\release") -Filter "*.apk" |
-            Select-Object -First 1 -ExpandProperty FullName
+    $flavors = @("api100", "api102")
+    $apks = @{}
+    foreach ($f in $flavors) {
+        $dir = Join-Path $Root "app\build\outputs\apk\$f\release"
+        $p = Join-Path $dir "app-$f-release.apk"
+        if (-not (Test-Path $p)) {
+            $p = Get-ChildItem $dir -Filter "*.apk" -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (-not $p -or -not (Test-Path $p)) {
+            throw "release apk not found for $f"
+        }
+        $apks[$f] = $p
     }
-    if (-not $apk -or -not (Test-Path $apk)) {
-        throw "release apk not found"
-    }
+    $apk = $apks["api102"]
 
     # 从 SDK 解析 aapt（不再硬编码作者本机路径）
     $sdk = $env:ANDROID_HOME
@@ -102,21 +109,24 @@ try {
             Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
     } else { $null }
     if ($apksigner) {
-        Write-Host "==> verifying APK signature"
-        & $apksigner verify --verbose $apk
-        if ($LASTEXITCODE -ne 0) { throw "apksigner 校验失败，终止打包" }
+        foreach ($f in $flavors) {
+            Write-Host "==> verifying $f APK signature"
+            & $apksigner verify --verbose $apks[$f]
+            if ($LASTEXITCODE -ne 0) { throw "$f apksigner 校验失败，终止打包" }
+        }
     }
 
-    $latest = Join-Path $OutDir "WFly-latest.apk"
     $suffix = if ([string]::IsNullOrWhiteSpace($Tag)) { "" } else { "-$($Tag.Trim('-'))" }
-    $named = Join-Path $OutDir "WFly-$verName$suffix.apk"
-    Copy-Item $apk $latest -Force
-    Copy-Item $apk $named -Force
-
-    $len = (Get-Item $named).Length
-    Write-Host "OK  $named"
-    Write-Host "    size = $([math]::Round($len/1MB, 2)) MB"
-    Write-Host "    also -> WFly-latest.apk"
+    foreach ($f in $flavors) {
+        $named = Join-Path $OutDir "WFly-$verName-$f$suffix.apk"
+        $latest = Join-Path $OutDir "WFly-latest-$f.apk"
+        Copy-Item $apks[$f] $latest -Force
+        Copy-Item $apks[$f] $named -Force
+        $len = (Get-Item $named).Length
+        Write-Host "OK  $named"
+        Write-Host "    size = $([math]::Round($len/1MB, 2)) MB"
+        Write-Host "    also -> $(Split-Path $latest -Leaf)"
+    }
 
     # 默认不安装；必须显式 -Install
     if ($Install) {
@@ -126,8 +136,13 @@ try {
             if (Test-Path $adbCandidate) { $adb = $adbCandidate }
         }
         if (-not $adb) { throw "未找到 adb，请安装 platform-tools 或加入 PATH" }
-        Write-Host "==> installing to device via $adb ..."
-        & $adb install -r $named
+        # LSPosed 1.9.x 使用 api100；2.0.3+ / Vector 2.2+ 使用 api102
+        $installFlavor = "api102"
+        $lspVer = (& $adb shell "dumpsys package org.lsposed.manager | grep versionName" 2>$null | Select-Object -First 1)
+        if ($lspVer -match "versionName=1\.9\.") { $installFlavor = "api100" }
+        $installApk = $apks[$installFlavor]
+        Write-Host "==> installing $installFlavor to device via $adb ..."
+        & $adb install -r $installApk
         if ($LASTEXITCODE -ne 0) { throw "adb install failed: $LASTEXITCODE" }
         & $adb shell am force-stop com.tencent.mm
         Write-Host "installed + wechat force-stop done."

@@ -13,6 +13,13 @@ android {
     buildFeatures {
         compose = true
     }
+    flavorDimensions += "xposedApi"
+    productFlavors {
+        // LSPosed 1.9.x（libxposed API 100）
+        create("api100") { dimension = "xposedApi" }
+        // LSPosed 2.0.3+ / Vector 2.2+（libxposed API 102）
+        create("api102") { dimension = "xposedApi" }
+    }
 }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
     compilerOptions {
@@ -22,8 +29,9 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
     }
 }
 dependencies {
-    // API 102：模块自有兼容层全部转发到 libxposed 现代 API，不再引用任何 legacy API。
-    compileOnly("io.github.libxposed:api:102.0.0")
+    // 模块自有兼容层按风味分别对接 libxposed API 100 / API 102，不引用任何 legacy API。
+    add("api100CompileOnly", project(":xposed-api100"))
+    add("api102CompileOnly", "io.github.libxposed:api:102.0.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.luckypray:dexkit:2.0.6")

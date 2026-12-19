@@ -74,11 +74,11 @@ if (-not $env:WFLY_EXPECTED_SHA256 -and $env:WFLY_STORE_FILE -and $env:WFLY_STOR
 Push-Location $Root
 try {
     if ($Debug) {
-        $task = ":app:assembleDebug"
-        $srcRel = "app\build\outputs\apk\debug\app-debug.apk"
+        $task = ":app:assembleApi100Debug :app:assembleApi102Debug"
+        $buildType = "debug"
     } else {
-        $task = ":app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease"
-        $srcRel = "app\build\outputs\apk\release\app-release.apk"
+        $task = ":app:assembleApi100Release :app:assembleApi102Release -x lintVitalRelease -x lintVitalAnalyzeRelease"
+        $buildType = "release"
     }
 
     # 优先用系统 gradle（CI 与本机安装均走此路径）；仓库未附带 gradle-wrapper.jar，
@@ -101,28 +101,40 @@ try {
     }
     if ($LASTEXITCODE -ne 0) { throw "Gradle build failed: $LASTEXITCODE" }
 
-    $apk = Join-Path $Root $srcRel
-    if (-not (Test-Path $apk)) {
-        $dir = Split-Path $srcRel -Parent
-        $apk = Get-ChildItem (Join-Path $Root $dir) -Filter "*.apk" |
-            Select-Object -First 1 -ExpandProperty FullName
+    $flavors = @("api100", "api102")
+    $apks = @{}
+    foreach ($f in $flavors) {
+        $dir = Join-Path $Root "app\build\outputs\apk\$f\$buildType"
+        $p = Join-Path $dir "app-$f-$buildType.apk"
+        if (-not (Test-Path $p)) {
+            $p = Get-ChildItem $dir -Filter "*.apk" -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (-not $p -or -not (Test-Path $p)) { throw "apk not found for $f ($buildType)" }
+        $apks[$f] = $p
     }
-    if (-not $apk -or -not (Test-Path $apk)) { throw "apk not found at $srcRel" }
 
     $stamp = Get-Date -Format "yyyyMMdd-HHmm"
     $flavor = if ($Debug) { "debug" } else { "release" }
-    $named = Join-Path $OutDir "WFly-Custom-6Features-$flavor-$stamp.apk"
-    Copy-Item $apk $named -Force
-    $len = (Get-Item $named).Length
-    Write-Host "OK  $named"
-    Write-Host "    size = $([math]::Round($len/1MB, 2)) MB"
+    foreach ($f in $flavors) {
+        $named = Join-Path $OutDir "WFly-Custom-6Features-$flavor-$f-$stamp.apk"
+        Copy-Item $apks[$f] $named -Force
+        $len = (Get-Item $named).Length
+        Write-Host "OK  $named"
+        Write-Host "    size = $([math]::Round($len/1MB, 2)) MB"
+    }
 
     if ($Install) {
         $adb = Get-Command adb -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
         if (-not $adb -and (Test-Path "$sdk\platform-tools\adb.exe")) { $adb = "$sdk\platform-tools\adb.exe" }
         if (-not $adb) { throw "未找到 adb，请安装 platform-tools 或加入 PATH" }
-        Write-Host "==> adb install -r"
-        & $adb install -r $named
+        # LSPosed 1.9.x 使用 api100；2.0.3+ / Vector 2.2+ 使用 api102
+        $installFlavor = "api102"
+        $lspVer = (& $adb shell "dumpsys package org.lsposed.manager | grep versionName" 2>$null | Select-Object -First 1)
+        if ($lspVer -match "versionName=1\.9\.") { $installFlavor = "api100" }
+        $installApk = $apks[$installFlavor]
+        Write-Host "==> adb install -r ($installFlavor)"
+        & $adb install -r $installApk
         if ($LASTEXITCODE -ne 0) { throw "adb install failed: $LASTEXITCODE" }
         & $adb shell am force-stop com.tencent.mm
         Write-Host "installed + 微信已强停，请重新打开微信使模块生效。"

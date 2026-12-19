@@ -19,4 +19,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "WFly"
-include(":app", ":loader", ":core", ":bsh")
+include(":app", ":loader", ":core", ":bsh", ":xposed-api100")

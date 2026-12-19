@@ -47,6 +47,13 @@ android {
         compose = true
         buildConfig = true
     }
+    flavorDimensions += "xposedApi"
+    productFlavors {
+        // LSPosed 1.9.x（libxposed API 100）
+        create("api100") { dimension = "xposedApi" }
+        // LSPosed 2.0.3+ / Vector 2.2+（libxposed API 102）
+        create("api102") { dimension = "xposedApi" }
+    }
 }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
     compilerOptions {
@@ -55,7 +62,8 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
     }
 }
 dependencies {
-    compileOnly("io.github.libxposed:api:102.0.0")
+    add("api100CompileOnly", project(":xposed-api100"))
+    add("api102CompileOnly", "io.github.libxposed:api:102.0.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

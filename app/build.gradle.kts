@@ -72,6 +72,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    flavorDimensions += "xposedApi"
+    productFlavors {
+        // LSPosed 1.9.x（libxposed API 100）
+        create("api100") { dimension = "xposedApi" }
+        // LSPosed 2.0.3+ / Vector 2.2+（libxposed API 102）
+        create("api102") { dimension = "xposedApi" }
+    }
 }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
     compilerOptions {

@@ -116,54 +116,67 @@ jobs:
           WFLY_KEY_PASSWORD: ${{ secrets.WFLY_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          gradle :app:assembleRelease \
+          gradle :app:assembleApi100Release :app:assembleApi102Release \
             -x lintVitalRelease \
             -x lintVitalAnalyzeRelease \
             --no-daemon --stacktrace
 
-      - name: Verify signed APK
+      - name: Verify signed APKs
         run: |
           set -euo pipefail
-          APK="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: release APK not found at $APK"; exit 1
-          fi
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -n 1)
           if [ -z "$APKSIGNER" ] || [ -z "$AAPT" ]; then
             echo "ERROR: apksigner or aapt not found"; exit 1
           fi
 
-          CERT_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
-          printf '%s\n' "$CERT_OUT"
-          ACTUAL_SHA=$(printf '%s\n' "$CERT_OUT" |
-            awk -F': ' '/certificate SHA-256 digest/{print $NF; exit}' |
-            tr -d ':' | tr '[:lower:]' '[:upper:]')
-          if [ "$ACTUAL_SHA" != "$WFLY_EXPECTED_SHA256" ]; then
-            echo "ERROR: APK certificate SHA256 mismatch: $ACTUAL_SHA != $WFLY_EXPECTED_SHA256"; exit 1
-          fi
-
-          BADGING=$("$AAPT" dump badging "$APK")
-          PACKAGE_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
-          APK_VERSION_CODE=$(printf '%s\n' "$BADGING" | grep -o "versionCode='[^']*'" | head -n 1 | cut -d"'" -f2)
-          APK_VERSION_NAME=$(printf '%s\n' "$BADGING" | grep -o "versionName='[^']*'" | head -n 1 | cut -d"'" -f2)
-          if [ "$PACKAGE_NAME" != "io.github.wfly" ]; then
-            echo "ERROR: package mismatch: $PACKAGE_NAME"; exit 1
-          fi
-          if [ "$APK_VERSION_CODE" != "$VERSION_CODE" ] || [ "$APK_VERSION_NAME" != "$VERSION_NAME" ]; then
-            echo "ERROR: APK version mismatch: $APK_VERSION_NAME ($APK_VERSION_CODE) != $VERSION_NAME ($VERSION_CODE)"; exit 1
-          fi
-
           mkdir -p dist
-          ARTIFACT="WFly-${VERSION_NAME}-release.apk"
-          cp "$APK" "dist/$ARTIFACT"
-          (cd dist && sha256sum "$ARTIFACT" > "$ARTIFACT.sha256")
+          for FLAVOR in api100 api102; do
+            APK="app/build/outputs/apk/${FLAVOR}/release/app-${FLAVOR}-release.apk"
+            if [ ! -f "$APK" ]; then
+              echo "ERROR: release APK not found at $APK"; exit 1
+            fi
+
+            CERT_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
+            printf '%s\n' "$CERT_OUT"
+            ACTUAL_SHA=$(printf '%s\n' "$CERT_OUT" |
+              awk -F': ' '/certificate SHA-256 digest/{print $NF; exit}' |
+              tr -d ':' | tr '[:lower:]' '[:upper:]')
+            if [ "$ACTUAL_SHA" != "$WFLY_EXPECTED_SHA256" ]; then
+              echo "ERROR: $FLAVOR APK certificate SHA256 mismatch: $ACTUAL_SHA != $WFLY_EXPECTED_SHA256"; exit 1
+            fi
+
+            BADGING=$("$AAPT" dump badging "$APK")
+            PACKAGE_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
+            APK_VERSION_CODE=$(printf '%s\n' "$BADGING" | grep -o "versionCode='[^']*'" | head -n 1 | cut -d"'" -f2)
+            APK_VERSION_NAME=$(printf '%s\n' "$BADGING" | grep -o "versionName='[^']*'" | head -n 1 | cut -d"'" -f2)
+            if [ "$PACKAGE_NAME" != "io.github.wfly" ]; then
+              echo "ERROR: $FLAVOR package mismatch: $PACKAGE_NAME"; exit 1
+            fi
+            if [ "$APK_VERSION_CODE" != "$VERSION_CODE" ] || [ "$APK_VERSION_NAME" != "$VERSION_NAME" ]; then
+              echo "ERROR: $FLAVOR version mismatch: $APK_VERSION_NAME ($APK_VERSION_CODE) != $VERSION_NAME ($VERSION_CODE)"; exit 1
+            fi
+
+            EXPECTED_API="${FLAVOR#api}"
+            MODULE_PROP=$(unzip -p "$APK" META-INF/xposed/module.prop)
+            if ! printf '%s\n' "$MODULE_PROP" | grep -qx "minApiVersion=${EXPECTED_API}" ||
+               ! printf '%s\n' "$MODULE_PROP" | grep -qx "targetApiVersion=${EXPECTED_API}"; then
+              echo "ERROR: $FLAVOR module.prop API mismatch:"; printf '%s\n' "$MODULE_PROP"; exit 1
+            fi
+
+            ARTIFACT="WFly-${VERSION_NAME}-release-${FLAVOR}.apk"
+            cp "$APK" "dist/$ARTIFACT"
+            (cd dist && sha256sum "$ARTIFACT" > "$ARTIFACT.sha256")
+          done
+
           cat > dist/release-notes.md <<EOF
           WFly ${VERSION_NAME} (versionCode ${VERSION_CODE})
 
           - 适配微信 8.0.69–8.0.80（当前验证 8.0.80，国服 / Play）
           - 签名证书 SHA-256: ${WFLY_EXPECTED_SHA256}
-          - 产物: WFly-${VERSION_NAME}-release.apk
+          - 产物（按 Xposed 框架选择对应 APK）:
+            - WFly-${VERSION_NAME}-release-api100.apk: libxposed API 100，适用于 LSPosed 1.9.x
+            - WFly-${VERSION_NAME}-release-api102.apk: libxposed API 102，适用于 LSPosed 2.0.3+ / Vector 2.2+
           EOF
 
       - name: Publish GitHub Release
@@ -175,8 +188,10 @@ jobs:
             echo "ERROR: release $GITHUB_REF_NAME already exists"; exit 1
           fi
           gh release create "$GITHUB_REF_NAME" \
-            "dist/WFly-${VERSION_NAME}-release.apk" \
-            "dist/WFly-${VERSION_NAME}-release.apk.sha256" \
+            "dist/WFly-${VERSION_NAME}-release-api100.apk" \
+            "dist/WFly-${VERSION_NAME}-release-api100.apk.sha256" \
+            "dist/WFly-${VERSION_NAME}-release-api102.apk" \
+            "dist/WFly-${VERSION_NAME}-release-api102.apk.sha256" \
             --repo "$GITHUB_REPOSITORY" \
             --title "WFly ${VERSION_NAME}" \
             --notes-file dist/release-notes.md \
