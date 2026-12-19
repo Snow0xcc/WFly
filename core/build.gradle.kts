@@ -5,7 +5,19 @@ plugins {
 android {
     namespace = "io.github.wfly.core"
     compileSdk = 37
-    defaultConfig { minSdk = 26 }
+    ndkVersion = "29.0.14206865"
+    defaultConfig {
+        minSdk = 26
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -35,6 +47,8 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.luckypray:dexkit:2.0.6")
+    // Native 隐藏层：ShadowHook 提供 arm64-v8a / armeabi-v7a 的 inline Hook 库与 Prefab 头文件
+    implementation("com.bytedance.android:shadowhook:2.0.1")
 
     // ── Compose 基座（WeKit 悬浮底栏，对齐 wcx/loader 版本）──
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))

@@ -7,6 +7,7 @@ import io.github.wfly.core.compat.CompatReportStore
 import io.github.wfly.core.compat.WeChatVersion
 import io.github.wfly.core.hooks.ModuleLog
 import io.github.wfly.core.hooks.PublicConfigStore
+import io.github.wfly.core.nativehook.NativeHider
 import io.github.wfly.core.startup.FeatureHookRegistry
 import io.github.wfly.core.startup.WeChatProcessPolicy
 import io.github.wfly.core.xposed.XC_MethodHook
@@ -202,6 +203,8 @@ object HookInstaller {
         runCatching { ModuleLog.bootstrap() }
         ModuleLog.i("开始加载核心 Hook · $reason")
         val mp = ModulePathHolder.modulePath
+        runCatching { NativeHider.install(appContext, mp) }
+            .onFailure { xlog("native hide install failed: ${it.message}") }
         FeatureInstallGateway.prepare(appContext, classLoader, mp)
 
         // 1) 版本

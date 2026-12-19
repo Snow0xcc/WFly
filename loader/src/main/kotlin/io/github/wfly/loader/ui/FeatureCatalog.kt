@@ -91,6 +91,7 @@ object FeatureCatalog {
         FeatureDescriptor("virtual_location_enabled", "虚拟定位", "改写腾讯定位服务经纬度", FeatureCategory.Assist, defaultOn = false, hasConfig = true),
         FeatureDescriptor("auto_login_win_enabled", "PC 自动登录", "登录确认页自动勾选并提交", FeatureCategory.Assist, defaultOn = false, hasConfig = true),
         FeatureDescriptor("disable_hot_update", "屏蔽热更新", "禁用 Tinker 补丁热更新", FeatureCategory.Assist, defaultOn = true),
+        FeatureDescriptor("native_hide_enabled", "Native 环境隐藏", "底层拦截 ADB/USB 调试属性与 root 路径探测，重启微信生效", FeatureCategory.Assist, defaultOn = true),
         FeatureDescriptor(DownloadRedirectHook.KEY_ENABLED, "存储重定向", "微信接收的聊天文件保存到自定义目录", FeatureCategory.Assist, defaultOn = false, hasConfig = true),
         FeatureDescriptor(FinderVideoDownloadHook.KEY_ENABLED, "视频号下载", "视频号分享菜单添加复制链接/下载", FeatureCategory.Assist, defaultOn = false, hasConfig = true)
     )

@@ -89,6 +89,7 @@
 - **位置模拟**：支持手动输入经纬度与全局/独立坐标伪装
 - **PC 自动登录**：免手机端确认自动同意电脑端登录请求
 - **屏蔽热更新**：拦截微信热补丁下发，锁定运行版本
+- **Native 环境隐藏**：拦截 libc 系统属性与 root 路径探测（ADB/USB 调试、su、Magisk），与 Java 层隐藏互补
 
 <br>
 
@@ -127,12 +128,14 @@ WFly/
 
 - **JDK**：17+
 - **Android SDK**：API 37+
+- **Android NDK**：29.0.14206865（Native 隐藏层 `libwflyhide.so`）
+- **CMake**：3.31.6
 - **Gradle**：9.6.1（仓库未附带 `gradle-wrapper.jar`，需系统安装或补全 wrapper）
 
 ### GitHub Actions 发布
 
 - 推送到 `main` 会运行 `.github/workflows/build.yml`，验证 debug 编译。
-- 推送 `v1.2.89` 这种 `v<versionName>` 标签会触发 `.github/workflows/release.yml`：在 GitHub Runner 中使用 Android keystore Secrets 完成正式签名、校验版本与证书指纹，并在当前仓库自动创建 GitHub Release（附 `api100`（适配低版本 API，LSPosed 1.9.x）/ `api102` 两个 APK 与各自 SHA-256 校验文件）。
+- 推送 `v1.2.90` 这种 `v<versionName>` 标签会触发 `.github/workflows/release.yml`：在 GitHub Runner 中使用 Android keystore Secrets 完成正式签名、校验版本与证书指纹，并在当前仓库自动创建 GitHub Release（附 `api100`（适配低版本 API，LSPosed 1.9.x）/ `api102` 两个 APK 与各自 SHA-256 校验文件）。
 - 正式签名 Secrets 只需放在本仓库的 `release` Environment 中，不需要发布到任何第三方仓库。
 
 ### 执行编译

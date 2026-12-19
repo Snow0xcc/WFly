@@ -107,6 +107,7 @@ object PublicConfigStore {
         "chat_toolbar_enabled" to "false",
         "auto_dpi_scaling_enabled" to "false",
         "disable_hot_update" to "true",
+        "native_hide_enabled" to "true",
         "download_redirect_enabled" to "false",
         "real_name_tail" to "false",
         "real_name_tail_color" to "#9E9E9E",

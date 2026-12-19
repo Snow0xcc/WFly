@@ -21,9 +21,9 @@
 
 | 项 | 位置 | 当前值 |
 |---|---|---|
-| versionCode | `app/build.gradle.kts` → `defaultConfig.versionCode` | `45` |
-| versionName | 同上 → `versionName` | `1.2.89` |
-| GitHub Release tag | 当前仓库 | `v1.2.89`（= `v` + VersionName） |
+| versionCode | `app/build.gradle.kts` → `defaultConfig.versionCode` | `46` |
+| versionName | 同上 → `versionName` | `1.2.90` |
+| GitHub Release tag | 当前仓库 | `v1.2.90`（= `v` + VersionName） |
 
 **每次发版必须同时递增 versionCode 和 versionName，并创建全新的 tag；旧 tag 不得复用。**
 
@@ -34,6 +34,7 @@
 > - `api100`：`module.prop` 为 `minApiVersion=100` / `targetApiVersion=100`，无热重载；适用于 LSPosed 1.9.x。
 > - `api102`：`module.prop` 为 `minApiVersion=102` / `targetApiVersion=102`，且 `autoHotReload=true`；适用于 LSPosed 2.0.3+ / Vector 2.2+。
 > - 两个风味的入口与 Xposed 兼容层分别位于 `loader/src/<flavor>`、`core/src/<flavor>`；`xposed-api100` 模块仅为 API 100 编译期 stub，不得打包进 APK。
+> - **Native 隐藏层**：`core/src/main/cpp/wfly_hide.cpp` 通过 ShadowHook `2.0.1` 生成 `libwflyhide.so`（arm64-v8a + armeabi-v7a），由 `NativeHider` 按 `native_hide_enabled` 开关加载，拦截系统属性（ADB/USB/调试）与 root 路径探测。
 
 ---
 
@@ -45,6 +46,7 @@
 - [ ] README 的“开源二改版”声明与 upstream 归属说明仍在
 - [ ] README 适配口径与 `WeChatVersion.PRIMARY_RANGE_LABEL` 一致（微信 8.0.69–8.0.80，当前验证 8.0.80）
 - [ ] 双风味资源齐全：`app/src/api100/resources/META-INF/xposed/{module.prop,java_init.list}`（API 100 / `Api100HookEntry`）与 `app/src/api102/...`（API 102 / `ModernHookEntry`）
+- [ ] Native 构建环境已安装 NDK `29.0.14206865` / CMake `3.31.6`；`libwflyhide.so` 与 `libshadowhook.so` 同时包含 arm64-v8a / armeabi-v7a
 - [ ] 未将任何 keystore / 密码 / Token 提交到仓库
 - [ ] `WFLY_KEYSTORE_BASE64` / `WFLY_STORE_PASSWORD` / `WFLY_KEY_ALIAS` / `WFLY_KEY_PASSWORD` 已配置到 `release` Environment
 - [ ] 本地 `release-wfly.keystore` 已有离线备份；丢失后无法对同包名覆盖升级
@@ -112,8 +114,8 @@ gradle :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease
 确认 `main` 已推送且工作区干净后，创建并推送版本标签：
 
 ```bash
-git tag -a v1.2.89 -m "WFly 1.2.89"
-git push origin v1.2.89
+git tag -a v1.2.90 -m "WFly 1.2.90"
+git push origin v1.2.90
 
 # 查看流水线
 gh run list -R Snow0xcc/WFly --workflow release.yml
@@ -137,17 +139,17 @@ GitHub Release **发布后不可修改**（tag、资产、正文均不可变）�
 ## 6. 发布后核验
 
 ```bash
-gh release view v1.2.89 -R Snow0xcc/WFly
+gh release view v1.2.90 -R Snow0xcc/WFly
 gh run view -R Snow0xcc/WFly --log
 ```
 
 下载 Release 附件后核验：
 
 ```bash
-apksigner verify --verbose --print-certs WFly-1.2.89-release-api102.apk
-sha256sum -c WFly-1.2.89-release-api102.apk.sha256
-apksigner verify --verbose --print-certs WFly-1.2.89-release-api100.apk
-sha256sum -c WFly-1.2.89-release-api100.apk.sha256
+apksigner verify --verbose --print-certs WFly-1.2.90-release-api102.apk
+sha256sum -c WFly-1.2.90-release-api102.apk.sha256
+apksigner verify --verbose --print-certs WFly-1.2.90-release-api100.apk
+sha256sum -c WFly-1.2.90-release-api100.apk.sha256
 ```
 
 确认证书 SHA-256 与 Release 说明、`keystore.properties` 中记录一致；任何版本号、包名或证书指纹不一致都不能对外发布。
@@ -163,7 +165,8 @@ sha256sum -c WFly-1.2.89-release-api100.apk.sha256
 | 禁止泄露 | 不提交 `*.keystore`、`*.jks`、`keystore.properties`；不在日志或文档中写明文密码/Token |
 | 禁止自定义放行 | `gradle.properties` 中 `wfly.allowCustomSignature=false`，不得为正式发布包改成 `true` |
 | tag 不可复用 | 发布后的 Release/tag 不可修改；下一次发版先递增 `versionCode` / `versionName` |
-| 编译环境 | 云端使用 JDK 17 + Android platform `android-37`（由 `android-37.2` 解压）+ build-tools `37.0.0` + Gradle 9.6.1 |
+| 编译环境 | 云端使用 JDK 17 + Android platform `android-37`（由 `android-37.2` 解压）+ build-tools `37.0.0` + NDK `29.0.14206865` + CMake `3.31.6` + Gradle 9.6.1 |
+| Native 隐藏层 | `core/src/main/cpp/wfly_hide.cpp` 通过 ShadowHook `com.bytedance.android:shadowhook:2.0.1` 拦截 `__system_property_get` / `__system_property_read_callback` 及 libc 文件探测接口；构造失败必须放行（fail-open），配置开关 `native_hide_enabled` 默认开启，关闭或安装后需重启微信生效 |
 | 风味选择 | `api100` 面向 LSPosed 1.9.x（libxposed API 100）；`api102` 面向 LSPosed 2.0.3+ / Vector 2.2+（API 102）。LSPosed 2.x 已移除对 API 100 的支持，低版本用户必须使用 `api100` 包；2.x 用户必须使用 `api102` 包 |
 | API 100 Hooker | 框架按类反射查找 `@XposedHooker` 的 `public static` `@BeforeInvocation` / `@AfterInvocation` 方法；`LegacyHooker100` 与其内部类已被 ProGuard keep，禁止重命名或删除注解 |
 | 公共目录 | 公共配置目录为 `/storage/emulated/0/Android/media/com.tencent.mm/WFly`；WFly 不读取也不自动迁移旧 `OKK` / `AChat` 目录 |
