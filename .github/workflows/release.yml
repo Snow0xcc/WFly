@@ -175,7 +175,7 @@ jobs:
           - 适配微信 8.0.69–8.0.80（当前验证 8.0.80，国服 / Play）
           - 签名证书 SHA-256: ${WFLY_EXPECTED_SHA256}
           - 产物（按 Xposed 框架选择对应 APK）:
-            - WFly-${VERSION_NAME}-release-api100.apk: libxposed API 100，适用于 LSPosed 1.9.x
+            - WFly-${VERSION_NAME}-release-api100.apk: 【适配低版本 API】libxposed API 100，适用于 LSPosed 1.9.x
             - WFly-${VERSION_NAME}-release-api102.apk: libxposed API 102，适用于 LSPosed 2.0.3+ / Vector 2.2+
           EOF
 
