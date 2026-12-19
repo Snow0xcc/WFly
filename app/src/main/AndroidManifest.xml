@@ -6,9 +6,9 @@
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
 
     <!--
-      跨进程配置中转目录是 /storage/emulated/0/Android/media/com.tencent.mm/OKK，
+      跨进程配置中转目录是 /storage/emulated/0/Android/media/com.tencent.mm/WFly，
       它位于微信包名下的 media 目录。targetSdk 30+ 的分区存储下，模块 App
-      （io.github.lovkem1.okk）读写该目录必须持有「所有文件访问权限」，
+      （io.github.wfly）读写该目录必须持有「所有文件访问权限」，
       否则写入会 EACCES 被静默丢弃，导致设置页开关全部不生效。
       注意：必须同时声明 MANAGE_EXTERNAL_STORAGE，系统设置页才会出现可授权项。
     -->

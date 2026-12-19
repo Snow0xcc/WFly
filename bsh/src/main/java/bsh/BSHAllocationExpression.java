@@ -91,7 +91,7 @@ public class BSHAllocationExpression extends SimpleNode
             obj = nameNode.toObject(
                 callstack, interpreter, true /*force class*/ );
         } catch (Throwable e) {
-            System.err.println("[OKK-Bsh] toObject failed for " + nameNode.text + ": " + e.getMessage());
+            System.err.println("[WFly-Bsh] toObject failed for " + nameNode.text + ": " + e.getMessage());
             e.printStackTrace();
         }
 
@@ -105,14 +105,14 @@ public class BSHAllocationExpression extends SimpleNode
             try {
                 type = callstack.top().getClass(nameNode.text);
             } catch (Throwable e) {
-                System.err.println("[OKK-Bsh] getClass fallback failed: " + e.getMessage());
+                System.err.println("[WFly-Bsh] getClass fallback failed: " + e.getMessage());
                 e.printStackTrace();
             }
             if (type == null) {
                 try {
                     type = interpreter.getClassManager().classForName(nameNode.text);
                 } catch (Throwable e) {
-                    System.err.println("[OKK-Bsh] classForName fallback failed: " + e.getMessage());
+                    System.err.println("[WFly-Bsh] classForName fallback failed: " + e.getMessage());
                     e.printStackTrace();
                 }
             }

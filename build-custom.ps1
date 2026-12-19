@@ -1,4 +1,4 @@
-﻿# OKK 定制版一键构建（6 项消息保护功能 · 微信 8.0.79）
+﻿# WFly 定制版一键构建（6 项消息保护功能 · 微信 8.0.80）
 # 与仓库自带 pack.ps1 的区别：自动探测 Android SDK / adb，不依赖作者本机硬编码路径。
 #
 # 用法（PowerShell）:
@@ -6,10 +6,10 @@
 #   .\build-custom.ps1 -Install        # 构建后 adb 安装并强停微信
 #   .\build-custom.ps1 -Debug          # 构建 debug 包（较快，便于排查）
 # 也可用环境变量提供签名（推荐，生成 release 签名包）:
-#   $env:OKK_STORE_FILE="C:\keys\okk.jks"
-#   $env:OKK_STORE_PASSWORD="..."
-#   $env:OKK_KEY_ALIAS="okk"
-#   $env:OKK_KEY_PASSWORD="..."
+#   $env:WFLY_STORE_FILE="C:\keys\wfly.jks"
+#   $env:WFLY_STORE_PASSWORD="..."
+#   $env:WFLY_KEY_ALIAS="wfly"
+#   $env:WFLY_KEY_PASSWORD="..."
 param(
     [switch]$Install,
     [switch]$Debug
@@ -36,15 +36,22 @@ if (-not $sdk -and (Test-Path "C:\Android")) { $sdk = "C:\Android" }
 if (-not $sdk) { throw "未找到 Android SDK，请设置 ANDROID_HOME 指向 SDK 目录（需 API 37）" }
 Write-Host "==> Android SDK: $sdk"
 
-# local.properties（gradlew 需要）
+# local.properties（Gradle 需要）
 $lp = Join-Path $Root "local.properties"
 $sdkPath = $sdk -replace '\\', '/'
 "sdk.dir=$sdkPath" | Set-Content -Path $lp -Encoding ascii
 Write-Host "==> wrote local.properties"
 
 # ── 自动注入正式证书指纹 ────────────────────────────────────────
+if (-not $Debug) {
+    $missingSigning = @("WFLY_STORE_FILE", "WFLY_STORE_PASSWORD", "WFLY_KEY_ALIAS", "WFLY_KEY_PASSWORD") |
+        Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) }
+    if ($missingSigning) {
+        throw "release 构建缺少签名环境变量: $($missingSigning -join ', ')"
+    }
+}
 # 与 pack.ps1 一致：优先外部显式值，否则从 keystore 现场提取，避免指纹与 keystore 漂移。
-if (-not $env:OKK_EXPECTED_SHA256 -and $env:OKK_STORE_FILE -and $env:OKK_STORE_PASSWORD -and $env:OKK_KEY_ALIAS) {
+if (-not $env:WFLY_EXPECTED_SHA256 -and $env:WFLY_STORE_FILE -and $env:WFLY_STORE_PASSWORD -and $env:WFLY_KEY_ALIAS) {
     $keytool = $null
     if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME "bin\keytool.exe"))) {
         $keytool = Join-Path $env:JAVA_HOME "bin\keytool.exe"
@@ -53,13 +60,13 @@ if (-not $env:OKK_EXPECTED_SHA256 -and $env:OKK_STORE_FILE -and $env:OKK_STORE_P
         if ($kt) { $keytool = $kt.Source }
     }
     if ($keytool) {
-        $storePath = $env:OKK_STORE_FILE
-        if (-not (Test-Path $storePath)) { $storePath = Join-Path $Root $env:OKK_STORE_FILE }
-        $ktOut = & $keytool -list -v -keystore $storePath -storepass $env:OKK_STORE_PASSWORD -alias $env:OKK_KEY_ALIAS 2>&1
+        $storePath = $env:WFLY_STORE_FILE
+        if (-not (Test-Path $storePath)) { $storePath = Join-Path $Root $env:WFLY_STORE_FILE }
+        $ktOut = & $keytool -list -v -keystore $storePath -storepass $env:WFLY_STORE_PASSWORD -alias $env:WFLY_KEY_ALIAS 2>&1
         $fpLine = ($ktOut | Select-String "SHA256:" | Select-Object -First 1).Line
         if ($fpLine -and $fpLine -match "SHA256:\s*([0-9A-Fa-f:]+)") {
-            $env:OKK_EXPECTED_SHA256 = $Matches[1].Replace(":", "").ToUpperInvariant()
-            Write-Host "==> injected OKK_EXPECTED_SHA256 from keystore: $($env:OKK_EXPECTED_SHA256)"
+            $env:WFLY_EXPECTED_SHA256 = $Matches[1].Replace(":", "").ToUpperInvariant()
+            Write-Host "==> injected WFLY_EXPECTED_SHA256 from keystore: $($env:WFLY_EXPECTED_SHA256)"
         }
     }
 }
@@ -104,7 +111,7 @@ try {
 
     $stamp = Get-Date -Format "yyyyMMdd-HHmm"
     $flavor = if ($Debug) { "debug" } else { "release" }
-    $named = Join-Path $OutDir "OKK-Custom-6Features-$flavor-$stamp.apk"
+    $named = Join-Path $OutDir "WFly-Custom-6Features-$flavor-$stamp.apk"
     Copy-Item $apk $named -Force
     $len = (Get-Item $named).Length
     Write-Host "OK  $named"

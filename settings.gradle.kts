@@ -18,5 +18,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "ABC"
+rootProject.name = "WFly"
 include(":app", ":loader", ":core", ":bsh")

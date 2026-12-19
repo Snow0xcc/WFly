@@ -1,4 +1,4 @@
-name: Build OKK Custom (微信 8.0.79)
+name: Build WFly Custom (微信 8.0.80)
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: okk-custom-build
+  group: wfly-custom-build
   cancel-in-progress: true
 
 jobs:
@@ -79,13 +79,13 @@ jobs:
             echo "ERROR: no APK produced"; exit 1
           fi
           mkdir -p artifacts
-          cp "$APK" "artifacts/OKK-custom-8.0.79-debug.apk"
+          cp "$APK" "artifacts/WFly-custom-8.0.80-debug.apk"
           ls -lh artifacts/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OKK-custom-8.0.79-debug
+          name: WFly-custom-8.0.80-debug
           path: artifacts/*.apk
           if-no-files-found: error
           retention-days: 90
@@ -95,5 +95,5 @@ jobs:
           echo "## ✅ 云编译成功" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "- 提交: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
-          echo "- 产物: OKK-custom-8.0.79-debug.apk（在 Artifacts 中下载）" >> $GITHUB_STEP_SUMMARY
+          echo "- 产物: WFly-custom-8.0.80-debug.apk（在 Artifacts 中下载）" >> $GITHUB_STEP_SUMMARY
           echo "- 签名: Android 默认 debug 签名（定制版已放行自定义签名）" >> $GITHUB_STEP_SUMMARY

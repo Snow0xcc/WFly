@@ -1,0 +1,187 @@
+name: Release WFly
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wfly-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK platform 37 & build-tools
+        run: |
+          # API 37 平台在 sdkmanager 默认通道不可见，官方提供的是 android-37.2 extension 包。
+          # 直接下载 Google 官方 zip 并解压为 platforms/android-37，AGP compileSdk=37 即可识别。
+          set -e
+          cd "$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          # 平台 android-37.2（api-level 37, extension 2）→ 解压后 android-37 目录
+          curl -fsSL -o /tmp/platform37.zip "https://dl.google.com/android/repository/platform-37.2_r02.zip"
+          mkdir -p platforms/android-37
+          unzip -q -o /tmp/platform37.zip -d platforms/android-37
+          # 包内是 android-15 之类根目录，需把内容上提到 android-37
+          SUBDIR=$(find platforms/android-37 -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          if [ -n "$SUBDIR" ] && [ "$(basename "$SUBDIR")" != "android-37" ]; then
+            cp -a "$SUBDIR"/. platforms/android-37/
+            rm -rf "$SUBDIR"
+          fi
+          # build-tools 37.0.0 走 sdkmanager（默认通道可见）
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/cmdline-tools/16.0/bin:$PATH"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "build-tools;37.0.0"
+          echo "=== installed platform files ==="
+          ls platforms/android-37 | head
+          test -f platforms/android-37/android.jar && echo "android.jar OK"
+
+      - name: Setup Gradle 9.6.1
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.6.1'
+
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          case "$TAG" in
+            v*) VERSION_NAME="${TAG#v}" ;;
+            *) echo "ERROR: release tag must start with v"; exit 1 ;;
+          esac
+          VERSION_CODE=$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
+          CODE_VERSION_NAME=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          if [ -z "$VERSION_CODE" ] || [ -z "$CODE_VERSION_NAME" ]; then
+            echo "ERROR: failed to read versionCode/versionName"; exit 1
+          fi
+          if [ "$VERSION_NAME" != "$CODE_VERSION_NAME" ]; then
+            echo "ERROR: tag $TAG does not match versionName=$CODE_VERSION_NAME"; exit 1
+          fi
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Release $TAG matches versionCode=$VERSION_CODE versionName=$CODE_VERSION_NAME"
+
+      - name: Decode signing keystore
+        env:
+          WFLY_KEYSTORE_BASE64: ${{ secrets.WFLY_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WFLY_KEYSTORE_BASE64" ]; then
+            echo "ERROR: WFLY_KEYSTORE_BASE64 secret is missing"; exit 1
+          fi
+          install -d -m 700 "$RUNNER_TEMP/wfly-signing"
+          printf '%s' "$WFLY_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/wfly-signing/release-wfly.keystore"
+          chmod 600 "$RUNNER_TEMP/wfly-signing/release-wfly.keystore"
+          echo "WFLY_STORE_FILE=$RUNNER_TEMP/wfly-signing/release-wfly.keystore" >> "$GITHUB_ENV"
+
+      - name: Derive certificate SHA256
+        env:
+          WFLY_STORE_PASSWORD: ${{ secrets.WFLY_STORE_PASSWORD }}
+          WFLY_KEY_ALIAS: ${{ secrets.WFLY_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          : "${WFLY_STORE_FILE:?}"
+          : "${WFLY_STORE_PASSWORD:?}"
+          : "${WFLY_KEY_ALIAS:?}"
+          FINGERPRINT=$(keytool -list -v -keystore "$WFLY_STORE_FILE" \
+            -storepass:env WFLY_STORE_PASSWORD \
+            -alias "$WFLY_KEY_ALIAS" 2>/dev/null |
+            awk '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          if [ "${#FINGERPRINT}" -ne 64 ]; then
+            echo "ERROR: failed to derive signing certificate SHA256"; exit 1
+          fi
+          echo "WFLY_EXPECTED_SHA256=$FINGERPRINT" >> "$GITHUB_ENV"
+          echo "Signing certificate SHA256: $FINGERPRINT"
+
+      - name: Build signed release APK
+        env:
+          WFLY_STORE_PASSWORD: ${{ secrets.WFLY_STORE_PASSWORD }}
+          WFLY_KEY_ALIAS: ${{ secrets.WFLY_KEY_ALIAS }}
+          WFLY_KEY_PASSWORD: ${{ secrets.WFLY_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle :app:assembleRelease \
+            -x lintVitalRelease \
+            -x lintVitalAnalyzeRelease \
+            --no-daemon --stacktrace
+
+      - name: Verify signed APK
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: release APK not found at $APK"; exit 1
+          fi
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ] || [ -z "$AAPT" ]; then
+            echo "ERROR: apksigner or aapt not found"; exit 1
+          fi
+
+          CERT_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
+          printf '%s\n' "$CERT_OUT"
+          ACTUAL_SHA=$(printf '%s\n' "$CERT_OUT" |
+            awk -F': ' '/certificate SHA-256 digest/{print $2; exit}' |
+            tr -d ':' | tr '[:lower:]' '[:upper:]')
+          if [ "$ACTUAL_SHA" != "$WFLY_EXPECTED_SHA256" ]; then
+            echo "ERROR: APK certificate SHA256 mismatch: $ACTUAL_SHA != $WFLY_EXPECTED_SHA256"; exit 1
+          fi
+
+          BADGING=$("$AAPT" dump badging "$APK")
+          PACKAGE_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
+          APK_VERSION_CODE=$(printf '%s\n' "$BADGING" | grep -o "versionCode='[^']*'" | head -n 1 | cut -d"'" -f2)
+          APK_VERSION_NAME=$(printf '%s\n' "$BADGING" | grep -o "versionName='[^']*'" | head -n 1 | cut -d"'" -f2)
+          if [ "$PACKAGE_NAME" != "io.github.wfly" ]; then
+            echo "ERROR: package mismatch: $PACKAGE_NAME"; exit 1
+          fi
+          if [ "$APK_VERSION_CODE" != "$VERSION_CODE" ] || [ "$APK_VERSION_NAME" != "$VERSION_NAME" ]; then
+            echo "ERROR: APK version mismatch: $APK_VERSION_NAME ($APK_VERSION_CODE) != $VERSION_NAME ($VERSION_CODE)"; exit 1
+          fi
+
+          mkdir -p dist
+          ARTIFACT="WFly-${VERSION_NAME}-release.apk"
+          cp "$APK" "dist/$ARTIFACT"
+          (cd dist && sha256sum "$ARTIFACT" > "$ARTIFACT.sha256")
+          cat > dist/release-notes.md <<EOF
+          WFly ${VERSION_NAME} (versionCode ${VERSION_CODE})
+
+          - 适配微信 8.0.69–8.0.80（当前验证 8.0.80，国服 / Play）
+          - 签名证书 SHA-256: ${WFLY_EXPECTED_SHA256}
+          - 产物: WFly-${VERSION_NAME}-release.apk
+          EOF
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "ERROR: release $GITHUB_REF_NAME already exists"; exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/WFly-${VERSION_NAME}-release.apk" \
+            "dist/WFly-${VERSION_NAME}-release.apk.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "WFly ${VERSION_NAME}" \
+            --notes-file dist/release-notes.md \
+            --verify-tag
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/wfly-signing"

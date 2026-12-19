@@ -2,20 +2,27 @@ plugins {
     id("com.android.application")
 }
 
-val releaseStoreFilePath = System.getenv("OKK_STORE_FILE")?.takeIf { it.isNotBlank() }
-val releaseStorePassword = System.getenv("OKK_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
-val releaseKeyAlias = System.getenv("OKK_KEY_ALIAS")?.takeIf { it.isNotBlank() }
-val releaseKeyPassword = System.getenv("OKK_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+fun envOrNull(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFilePath = envOrNull("WFLY_STORE_FILE")
+val releaseStorePassword = envOrNull("WFLY_STORE_PASSWORD")
+val releaseKeyAlias = envOrNull("WFLY_KEY_ALIAS")
+val releaseKeyPassword = envOrNull("WFLY_KEY_PASSWORD")
 val hasReleaseSigning = releaseStoreFilePath != null &&
     releaseStorePassword != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
+if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) } && !hasReleaseSigning) {
+    throw GradleException(
+        "Release 构建必须设置 WFLY_STORE_FILE / WFLY_STORE_PASSWORD / WFLY_KEY_ALIAS / WFLY_KEY_PASSWORD"
+    )
+}
 
 android {
-    namespace = "io.github.lovkem1.okk"
+    namespace = "io.github.wfly"
     compileSdk = 37
     defaultConfig {
-        applicationId = "io.github.lovkem1.okk"
+        applicationId = "io.github.wfly"
         minSdk = 26
         targetSdk = 37
         versionCode = 43
@@ -42,7 +49,7 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
         }
-        // 发版 / 打包：必须压缩 + 混淆 + 资源裁剪；如未配置签名环境变量，则生成 unsigned release APK。
+        // 发版 / 打包：必须压缩 + 混淆 + 资源裁剪；未配置签名时配置阶段直接失败。
         release {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("releaseSign")

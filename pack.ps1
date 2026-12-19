@@ -1,11 +1,11 @@
-﻿# OKK 发版打包：固定 assembleRelease（R8 压缩混淆 + 资源裁剪）
-# 产物命名规范：Lokk-{versionName}.apk，同时生成 Lokk-latest.apk
+﻿# WFly 发版打包：固定 assembleRelease（R8 压缩混淆 + 资源裁剪）
+# 产物命名规范：WFly-{versionName}.apk，同时生成 WFly-latest.apk
 # 用法:
 #   powershell -File pack.ps1              # 仅构建（默认不安装）
 #   powershell -File pack.ps1 -Install     # 构建后 adb 安装并强停微信
 param(
     [switch]$Install,
-    # 不升版本号时用于区分修 bug 包：Lokk-1.2.80-fix-grouptab.apk
+    # 不升版本号时用于区分修 bug 包：WFly-1.2.87-fix-grouptab.apk
     [string]$Tag = ""
 )
 
@@ -17,16 +17,16 @@ if (-not (Test-Path $OutDir)) {
 }
 
 # 缺少任一签名环境变量则终止：绝不产出 unsigned release 冒充正式包
-$required = @("OKK_STORE_FILE", "OKK_STORE_PASSWORD", "OKK_KEY_ALIAS", "OKK_KEY_PASSWORD")
+$required = @("WFLY_STORE_FILE", "WFLY_STORE_PASSWORD", "WFLY_KEY_ALIAS", "WFLY_KEY_PASSWORD")
 $missing = $required | Where-Object { [string]::IsNullOrWhiteSpace([System.Environment]::GetEnvironmentVariable($_)) }
 if ($missing) {
     throw "release 签名环境变量缺失: $($missing -join ', ')。请先设置后再打包。"
 }
 
 # ── 自动注入正式证书指纹 ────────────────────────────────────────
-# 优先用外部显式给的 OKK_EXPECTED_SHA256；否则从 keystore 现场提取，
+# 优先用外部显式给的 WFLY_EXPECTED_SHA256；否则从 keystore 现场提取，
 # 保证「LegitCheck 期望指纹」永远等于「实际签名证书」，不会再和 keystore 漂移。
-if (-not $env:OKK_EXPECTED_SHA256) {
+if (-not $env:WFLY_EXPECTED_SHA256) {
     $keytool = $null
     if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME "bin\keytool.exe"))) {
         $keytool = Join-Path $env:JAVA_HOME "bin\keytool.exe"
@@ -35,17 +35,17 @@ if (-not $env:OKK_EXPECTED_SHA256) {
         if ($kt) { $keytool = $kt.Source }
     }
     if (-not $keytool) {
-        throw "未找到 keytool，无法自动提取证书指纹。请设置 JAVA_HOME，或手动设置 OKK_EXPECTED_SHA256。"
+        throw "未找到 keytool，无法自动提取证书指纹。请设置 JAVA_HOME，或手动设置 WFLY_EXPECTED_SHA256。"
     }
-    $storePath = $env:OKK_STORE_FILE
-    if (-not (Test-Path $storePath)) { $storePath = Join-Path $Root $env:OKK_STORE_FILE }
-    $ktOut = & $keytool -list -v -keystore $storePath -storepass $env:OKK_STORE_PASSWORD -alias $env:OKK_KEY_ALIAS 2>&1
+    $storePath = $env:WFLY_STORE_FILE
+    if (-not (Test-Path $storePath)) { $storePath = Join-Path $Root $env:WFLY_STORE_FILE }
+    $ktOut = & $keytool -list -v -keystore $storePath -storepass $env:WFLY_STORE_PASSWORD -alias $env:WFLY_KEY_ALIAS 2>&1
     $fpLine = ($ktOut | Select-String "SHA256:" | Select-Object -First 1).Line
     if (-not $fpLine -or $fpLine -notmatch "SHA256:\s*([0-9A-Fa-f:]+)") {
         throw "无法从 keystore 解析 SHA256 指纹，请检查 keystore / 密码 / alias。"
     }
-    $env:OKK_EXPECTED_SHA256 = $Matches[1].Replace(":", "").ToUpperInvariant()
-    Write-Host "==> injected OKK_EXPECTED_SHA256 from keystore: $($env:OKK_EXPECTED_SHA256)"
+    $env:WFLY_EXPECTED_SHA256 = $Matches[1].Replace(":", "").ToUpperInvariant()
+    Write-Host "==> injected WFLY_EXPECTED_SHA256 from keystore: $($env:WFLY_EXPECTED_SHA256)"
 }
 
 Push-Location $Root
@@ -89,7 +89,7 @@ try {
     }
     if (-not $aapt) { throw "未找到 aapt，请设置 ANDROID_HOME 或将 aapt 加入 PATH" }
 
-    $tmpApk = Join-Path $env:TEMP "_okk_badging.apk"
+    $tmpApk = Join-Path $env:TEMP "_wfly_badging.apk"
     Copy-Item $apk $tmpApk -Force
     $line = (& $aapt dump badging $tmpApk 2>$null | Select-String "package:.*versionName='([^']+)'" | Select-Object -First 1).Line
     Remove-Item $tmpApk -Force -ErrorAction SilentlyContinue
@@ -107,16 +107,16 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "apksigner 校验失败，终止打包" }
     }
 
-    $latest = Join-Path $OutDir "Lokk-latest.apk"
+    $latest = Join-Path $OutDir "WFly-latest.apk"
     $suffix = if ([string]::IsNullOrWhiteSpace($Tag)) { "" } else { "-$($Tag.Trim('-'))" }
-    $named = Join-Path $OutDir "Lokk-$verName$suffix.apk"
+    $named = Join-Path $OutDir "WFly-$verName$suffix.apk"
     Copy-Item $apk $latest -Force
     Copy-Item $apk $named -Force
 
     $len = (Get-Item $named).Length
     Write-Host "OK  $named"
     Write-Host "    size = $([math]::Round($len/1MB, 2)) MB"
-    Write-Host "    also -> Lokk-latest.apk"
+    Write-Host "    also -> WFly-latest.apk"
 
     # 默认不安装；必须显式 -Install
     if ($Install) {

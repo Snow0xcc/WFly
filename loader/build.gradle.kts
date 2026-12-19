@@ -3,29 +3,36 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
-    namespace = "io.github.lovkem1.okk.loader"
+    namespace = "io.github.wfly.loader"
     compileSdk = 37
     defaultConfig {
         minSdk = 26
         // 定制版：允许自定义签名注入（默认 false，本定制版在 gradle.properties 打开）
+        val allowCustomSignature = project.findProperty("wfly.allowCustomSignature")?.toString()
+            ?: "false"
         buildConfigField(
             "boolean",
             "ALLOW_CUSTOM_SIGNATURE",
-            (project.findProperty("okk.allowCustomSignature")?.toString() ?: "false")
+            allowCustomSignature
         )
         // 可选：精确可信签名 SHA256（留空则配合上面的开关放行任意自定义签名）
+        val customSignSha256 = project.findProperty("wfly.customSignSha256")?.toString()
+            ?: ""
         buildConfigField(
             "String",
             "CUSTOM_SIGN_SHA256",
-            "\"${project.findProperty("okk.customSignSha256")?.toString().orEmpty()}\""
+            "\"$customSignSha256\""
         )
-        // 正式证书 SHA256：由环境变量 OKK_EXPECTED_SHA256 注入（不写死进源码，避免与 keystore 漂移）。
-        // 优先级：环境变量 > gradle 属性 okk.expectedSignSha256 > 空。
+        // 正式证书 SHA256：由环境变量 WFLY_EXPECTED_SHA256 注入（不写死进源码，避免与 keystore 漂移）。
+        // 优先级：环境变量 > gradle 属性 wfly.expectedSignSha256 > 空。
         // 为空时 LegitCheck 跳过官方证书比对（仅靠 ALLOW_CUSTOM_SIGNATURE / CUSTOM_SIGN_SHA256 判定）。
-        val expectedSignSha256 = project.providers.environmentVariable("OKK_EXPECTED_SHA256").orNull
+        val expectedSignSha256 = project.providers.environmentVariable("WFLY_EXPECTED_SHA256").orNull
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: project.providers.gradleProperty("okk.expectedSignSha256").orNull?.trim().orEmpty()
+            ?: project.providers.gradleProperty("wfly.expectedSignSha256").orNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                .orEmpty()
         buildConfigField(
             "String",
             "EXPECTED_SIGN_SHA256",

@@ -1,21 +1,13 @@
-# OKK release：R8 压缩 + 混淆
+# WFly release：R8 压缩 + 混淆
 # 仅保留对外入口与反射/JNI 边界，其余可裁剪混淆
-# LSPosed / Xposed 入口（assets/xposed_init、meta-data 写死类名
--keep class io.github.lovkem1.okk.loader.HookEntry {
-    public <init>();
-    public *;
-}
--keep class io.github.lovkem1.okk.loader.ZygoteEntry {
-    public <init>();
-    public *;
-}
--keep class io.github.lovkem1.okk.loader.ModernHookEntry {
+# libxposed API 102 入口（META-INF/xposed/java_init.list 写死类名）
+-keep class io.github.wfly.loader.ModernHookEntry {
     public <init>();
     public *;
 }
 
 # 诊断日志区运行时写入，勿整类删掉
--keep class io.github.lovkem1.okk.core.hooks.ModuleLog {
+-keep class io.github.wfly.core.hooks.ModuleLog {
     public *;
 }
 
@@ -29,7 +21,7 @@
 
 
 # 脚本暴露的 API 及模型类
--keep class io.github.lovkem1.okk.core.hooks.plugins.** { *; }
+-keep class io.github.wfly.core.hooks.plugins.** { *; }
 
 # 脚本依赖的第三方库 (BeanShell 动态调用)
 -keep class com.alibaba.fastjson2.** { *; }

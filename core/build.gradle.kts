@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
-    namespace = "io.github.lovkem1.okk.core"
+    namespace = "io.github.wfly.core"
     compileSdk = 37
     defaultConfig { minSdk = 26 }
     compileOptions {
